@@ -1,0 +1,1867 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kvflow · observability</title>
+<style>
+:root{
+  --bg:#0d1117; --panel:#131a23; --panel2:#0f151d; --line:#222b38; --line2:#2f3b4b;
+  --fg:#c9d4e3; --dim:#7d8b9d; --faint:#596579;
+  --accent:#4cc2ff; --good:#3fb950; --warn:#d29922; --bad:#f85149;
+  --gpu:#f0883e; --host:#3fb950; --ssd:#58a6ff; --remote:#bc8cff;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--fg);font:12px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+h1,h2,h3{margin:0;font-weight:600}
+h1{font-size:15px;letter-spacing:.04em}
+h2{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim)}
+code,pre,.mono{font-family:var(--mono)}
+a{color:var(--accent)}
+
+/* ---------- header ---------- */
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:8px 14px;
+  background:linear-gradient(#161d27,#121821);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.brand{display:flex;align-items:center;gap:8px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--faint);box-shadow:0 0 0 0 transparent}
+.dot.ok{background:var(--good);box-shadow:0 0 6px #3fb95088}
+.dot.warn{background:var(--warn);box-shadow:0 0 6px #d2992288}
+.dot.bad{background:var(--bad);box-shadow:0 0 6px #f8514988}
+.brand .ns{color:var(--dim);font-family:var(--mono)}
+.hmeta{display:flex;gap:14px;color:var(--dim);font-family:var(--mono);font-size:11px}
+.badges{display:flex;flex-wrap:wrap;gap:5px;flex:1 1 auto}
+.badge{font-family:var(--mono);font-size:10px;padding:2px 6px;border:1px solid var(--line2);border-radius:3px;
+  color:var(--dim);background:#0e141c;white-space:nowrap;cursor:help}
+.badge.on{color:var(--fg);border-color:#33506b;background:#10202e}
+.badge.on b{color:var(--good)}
+.badge.off b{color:var(--bad)}
+.badge.info{color:var(--faint)}
+.ctl{display:flex;align-items:center;gap:8px}
+button,select,input[type=text]{background:#0e141c;color:var(--fg);border:1px solid var(--line2);border-radius:3px;
+  padding:3px 8px;font:inherit;font-size:11px}
+button:hover{border-color:var(--accent);color:#fff}
+button.active{background:#12283a;border-color:var(--accent)}
+label.chk{display:flex;align-items:center;gap:4px;color:var(--dim);font-size:11px;cursor:pointer}
+
+/* ---------- banner ---------- */
+.banner{display:none;padding:6px 14px;font-size:11px;border-bottom:1px solid var(--line)}
+.banner.show{display:block}
+.banner.bad{background:#2a1214;color:#ffb4ae;border-color:#5a2226}
+.banner.warn{background:#2a220f;color:#f2d27a;border-color:#5a4a1a}
+.banner.demo{background:#1f1a33;color:#d7c8ff;border-color:#453a70}
+.banner button{margin-left:10px}
+
+/* ---------- layout ---------- */
+main{padding:12px 14px 40px;display:flex;flex-direction:column;gap:12px;max-width:1800px;margin:0 auto}
+body.offline main{opacity:.55}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:10px 12px}
+.panel > h2{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.panel > h2 .sp{flex:1}
+.legend{display:flex;gap:10px;flex-wrap:wrap;font-size:10px;color:var(--dim);font-family:var(--mono)}
+.legend i{display:inline-block;width:10px;height:3px;vertical-align:middle;margin-right:4px;border-radius:1px}
+.legend i.dash{background:repeating-linear-gradient(90deg,currentColor 0 3px,transparent 3px 6px);height:2px}
+
+/* ---------- KPI cards ---------- */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:8px 10px}
+.kpi .k{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+.kpi .v{font-size:22px;font-family:var(--mono);font-weight:600;margin:2px 0;line-height:1.2}
+.kpi .s{font-size:10px;color:var(--faint);font-family:var(--mono)}
+.kpi .bar{height:4px;background:#0b1017;border-radius:2px;overflow:hidden;margin:4px 0 3px}
+.kpi .bar i{display:block;height:100%;background:var(--accent)}
+.tierdots{display:flex;gap:8px;font-family:var(--mono);font-size:11px;flex-wrap:wrap}
+.tierdots span b{font-weight:600}
+
+/* ---------- tables ---------- */
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-family:var(--mono);font-size:11px}
+th,td{padding:3px 7px;text-align:right;white-space:nowrap;border-bottom:1px solid #1a222d}
+th{color:var(--dim);font-weight:500;font-size:10px;letter-spacing:.05em;text-transform:uppercase;
+  position:sticky;top:0;background:var(--panel)}
+td:first-child,th:first-child{text-align:left}
+tbody tr:hover{background:#18212c}
+tr.off td{color:var(--faint)}
+.tiername{font-weight:600}
+.tiername i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px}
+.ubar{display:inline-block;width:74px;height:7px;background:#0b1017;border:1px solid var(--line2);border-radius:2px;
+  vertical-align:middle;overflow:hidden;margin-right:6px}
+.ubar i{display:block;height:100%}
+.pill{font-size:9px;padding:1px 5px;border-radius:9px;border:1px solid var(--line2);color:var(--dim)}
+.pill.on{color:var(--good);border-color:#24532f}
+.pill.off{color:var(--bad);border-color:#5a2226}
+
+/* ---------- charts ---------- */
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:10px}
+.chart canvas{width:100%;height:150px;display:block}
+
+/* ---------- prefix tree ---------- */
+.treewrap{position:relative;height:520px;background:var(--panel2);border:1px solid var(--line);border-radius:3px;overflow:hidden}
+#tree{width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+#tree.drag{cursor:grabbing}
+#tree-tip{position:absolute;display:none;pointer-events:none;background:#0b1017ee;border:1px solid var(--line2);
+  border-radius:3px;padding:6px 8px;font-family:var(--mono);font-size:10px;line-height:1.5;max-width:280px;z-index:5}
+#tree-tip b{color:#fff}
+.node{cursor:pointer}
+.node:hover circle.body{stroke:#fff;stroke-opacity:1}
+#tree-mini{position:absolute;right:8px;bottom:8px;width:230px;height:120px;background:#0b1017d8;
+  border:1px solid var(--line2);border-radius:3px;cursor:crosshair;z-index:4}
+.hint{font-size:10px;color:var(--faint);font-family:var(--mono)}
+
+/* ---------- events ---------- */
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;align-items:center}
+.chip{font-family:var(--mono);font-size:10px;padding:2px 7px;border-radius:10px;border:1px solid var(--line2);
+  color:var(--faint);background:#0e141c;cursor:pointer;user-select:none}
+.chip.on{color:var(--fg);border-color:currentColor}
+.chip .n{opacity:.6;margin-left:4px}
+.evsplit{display:grid;grid-template-columns:1fr 330px;gap:10px}
+@media (max-width:1000px){.evsplit{grid-template-columns:1fr}}
+#ev-scroll{height:340px;overflow:auto;position:relative;background:var(--panel2);border:1px solid var(--line);
+  border-radius:3px;overflow-anchor:none}
+#ev-inner{position:relative}
+.ev-row{position:absolute;left:0;right:0;height:22px;display:grid;
+  grid-template-columns:62px 78px 86px 1fr;gap:8px;align-items:center;padding:0 8px;
+  font-family:var(--mono);font-size:11px;border-bottom:1px solid #161d27;cursor:pointer;white-space:nowrap;overflow:hidden}
+.ev-row:hover{background:#18212c}
+.ev-row.sel{background:#17314a}
+.ev-row .c-seq{color:var(--faint);text-align:right}
+.ev-row .c-ts{color:var(--dim);text-align:right}
+.ev-row .c-type{font-weight:600}
+.ev-row .c-desc{color:var(--fg);overflow:hidden;text-overflow:ellipsis}
+.ev-head{display:grid;grid-template-columns:62px 78px 86px 1fr;gap:8px;padding:3px 8px;
+  font-family:var(--mono);font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;
+  border-bottom:1px solid var(--line)}
+.ev-head span:nth-child(1),.ev-head span:nth-child(2){text-align:right}
+#ev-detail{margin:0;height:340px;overflow:auto;background:var(--panel2);border:1px solid var(--line);border-radius:3px;
+  padding:8px;font-size:10.5px;line-height:1.5;color:#b7c4d6;white-space:pre-wrap;word-break:break-all}
+.ev-note{font-size:10px;color:var(--warn);font-family:var(--mono);margin-left:8px}
+footer{color:var(--faint);font-size:10px;padding:0 14px 20px;font-family:var(--mono);text-align:center}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <span class="dot" id="status-dot" title="engine status"></span>
+    <h1>kvflow</h1>
+    <span class="ns" id="ns">–</span>
+  </div>
+  <div class="hmeta">
+    <span id="uptime">uptime –</span>
+    <span id="lastok">never polled</span>
+  </div>
+  <div class="badges" id="badges"></div>
+  <div class="ctl">
+    <button id="btn-pause" title="stop / start polling">Pause</button>
+    <select id="sel-interval" title="poll interval for /api/metrics and /api/trace">
+      <option value="250">250 ms</option>
+      <option value="500">500 ms</option>
+      <option value="1000" selected>1 s</option>
+      <option value="2000">2 s</option>
+      <option value="5000">5 s</option>
+    </select>
+    <button id="btn-export" title="download /api/snapshot as JSON">Export snapshot</button>
+    <label class="chk" title="generate synthetic telemetry locally (clearly labelled)">
+      <input type="checkbox" id="chk-demo"> Demo data
+    </label>
+  </div>
+</header>
+
+<div class="banner" id="banner"></div>
+
+<main>
+  <section class="kpis" id="kpis"></section>
+
+  <section class="panel">
+    <h2>Tiers <span class="sp"></span><span class="hint" id="tier-note"></span></h2>
+    <div class="tw">
+      <table>
+        <thead><tr>
+          <th>tier</th><th>enabled</th><th>used / capacity</th><th>pages</th><th>hits</th><th>misses</th>
+          <th>evict</th><th>promote in</th><th>promote out</th><th>read</th><th>write</th>
+          <th>p50</th><th>p90</th><th>p99</th><th>max</th>
+        </tr></thead>
+        <tbody id="tier-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="charts">
+    <div class="panel chart">
+      <h2>Hit rate <span class="sp"></span><span class="hint" id="lg-hit"></span></h2>
+      <canvas id="c-hit"></canvas>
+    </div>
+    <div class="panel chart">
+      <h2>Tier hits / interval <span class="sp"></span><span class="legend" id="lg-tier"></span></h2>
+      <canvas id="c-tierhit"></canvas>
+    </div>
+    <div class="panel chart">
+      <h2>IO bytes/s <span class="sp"></span><span class="legend" id="lg-io"></span></h2>
+      <canvas id="c-io"></canvas>
+    </div>
+    <div class="panel chart">
+      <h2>Latency µs (log) <span class="sp"></span><span class="legend" id="lg-lat"></span></h2>
+      <canvas id="c-lat"></canvas>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Prefix tree
+      <span class="sp"></span>
+      <span class="legend" id="lg-tree"></span>
+      <button id="btn-fit" title="reset zoom">Fit</button>
+      <button id="btn-zin" title="zoom in">+</button>
+      <button id="btn-zout" title="zoom out">−</button>
+    </h2>
+    <div class="treewrap" id="treewrap">
+      <svg id="tree" xmlns="http://www.w3.org/2000/svg"></svg>
+      <svg id="tree-mini" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 230 120"
+           preserveAspectRatio="none" title="minimap — click or drag to move the viewport"></svg>
+      <div id="tree-tip"></div>
+    </div>
+    <div class="hint" id="tree-info" style="margin-top:6px">waiting for /api/tree…</div>
+  </section>
+
+  <section class="panel">
+    <h2>Event timeline
+      <span class="sp"></span>
+      <span class="hint" id="ev-count"></span>
+      <span class="ev-note" id="ev-note"></span>
+    </h2>
+    <div class="chips" id="chips"></div>
+    <div class="chips">
+      <input type="text" id="ev-filter" placeholder="filter text (e.g. r-7, ssd, key=9f2c…)" style="width:280px">
+      <button id="ev-clear">Clear</button>
+      <span class="hint">newest first · click a row for the raw event</span>
+    </div>
+    <div class="evsplit">
+      <div>
+        <div class="ev-head"><span>seq</span><span>ts</span><span>type</span><span>summary</span></div>
+        <div id="ev-scroll"><div id="ev-inner"></div></div>
+      </div>
+      <pre id="ev-detail">click an event row to see its raw JSON</pre>
+    </div>
+  </section>
+</main>
+
+<footer>kvflow observability · single file, no external requests · API base <code id="api-base">(same origin)</code></footer>
+
+<script>
+/* =====================================================================
+ * kvflow observability dashboard — single file, vanilla ES2020.
+ *
+ * The script is split in two halves:
+ *   1. KVFLOW_PURE — pure functions (formatting, series maths, tree
+ *      layout, event filtering, fixture/demo generation).  Nothing in
+ *      there touches the DOM, so a headless test can evaluate this file
+ *      in a bare `vm` context and exercise it (see test/test_pure.mjs).
+ *   2. The rendering / polling code, which only runs from the
+ *      DOMContentLoaded handler registered at the very bottom.
+ * ===================================================================== */
+(function (global) {
+'use strict';
+
+/* ------------------------------------------------------------------ *
+ * 1. PURE LOGIC
+ * ------------------------------------------------------------------ */
+
+const TIER_ORDER = ['gpu', 'host', 'ssd', 'remote'];
+const TIER_COLORS = { gpu: '#f0883e', host: '#3fb950', ssd: '#58a6ff', remote: '#bc8cff' };
+const EVENT_TYPES = ['lookup', 'page_hit', 'page_miss', 'load', 'store', 'promote',
+                     'evict', 'reject', 'io', 'flush', 'error'];
+const EVENT_COLORS = {
+  lookup: '#58a6ff', page_hit: '#3fb950', page_miss: '#d29922', load: '#4cc2ff',
+  store: '#a5d6ff', promote: '#bc8cff', evict: '#f0883e', reject: '#f85149',
+  io: '#8b98a9', flush: '#56d4dd', error: '#ff7b72'
+};
+
+/* Every counter the contract defines.  The two volatile ones are listed
+ * too because we still want to render them, but they are excluded from
+ * reset detection: `pending_writes` drains to 0 and `queue_depth_peak` is
+ * a high-water mark that a new run may legitimately report lower. */
+const COUNTER_KEYS = ['lookups', 'lookup_pages_probed', 'lookup_pages_hit', 'lookup_pages_miss',
+  'lookup_tokens', 'matched_tokens', 'store_pages', 'store_bytes', 'load_pages', 'load_bytes',
+  'promotions', 'evictions', 'rejected_no_room', 'rejected_missing_parent', 'rejected_checksum',
+  'io_read_ops', 'io_write_ops', 'io_read_bytes', 'io_write_bytes',
+  'queue_depth_peak', 'pending_writes'];
+const VOLATILE_COUNTERS = ['queue_depth_peak', 'pending_writes'];
+const MONOTONIC_COUNTERS = COUNTER_KEYS.filter(k => VOLATILE_COUNTERS.indexOf(k) < 0);
+
+const TIER_KEYS = ['capacity_bytes', 'used_bytes', 'pages', 'hits', 'misses', 'evictions',
+  'promote_in', 'promote_out', 'writes', 'read_bytes', 'write_bytes'];
+/* `pages` / `used_bytes` shrink on eviction, so they cannot be used to
+ * detect a counter reset. */
+const MONOTONIC_TIER_KEYS = ['hits', 'misses', 'evictions', 'promote_in', 'promote_out',
+  'writes', 'read_bytes', 'write_bytes'];
+
+/* Keys of a series point that are *counts per interval*.  When the series
+ * is downsampled these must be summed; everything else (rates, bytes/s,
+ * percentiles) is averaged, which is what "downsample by averaging" means
+ * for a rate. */
+const SUM_KEYS = ['hit_gpu', 'hit_host', 'hit_ssd', 'hit_remote'];
+
+/* ---- small numeric helpers ---- */
+function num(v, d) {
+  return (typeof v === 'number' && isFinite(v)) ? v : (d === undefined ? 0 : d);
+}
+function clamp01(x) { return x < 0 ? 0 : (x > 1 ? 1 : x); }
+function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+/* ---- formatting ---- */
+function fmtInt(n) {
+  if (typeof n !== 'number' || !isFinite(n)) return '–';
+  return Math.round(n).toLocaleString('en-US');
+}
+function fmtBytes(n) {
+  if (typeof n !== 'number' || !isFinite(n)) return '–';
+  if (Math.abs(n) < 1024) return Math.round(n) + ' B';
+  const units = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  let v = n / 1024, i = 0;
+  while (Math.abs(v) >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return v.toFixed(Math.abs(v) < 10 ? 2 : (Math.abs(v) < 100 ? 1 : 0)) + ' ' + units[i];
+}
+function fmtRate(n) { return fmtBytes(n) + '/s'; }
+function fmtPct(x, digits) {
+  if (typeof x !== 'number' || !isFinite(x)) return '–';
+  return (x * 100).toFixed(digits === undefined ? 1 : digits) + '%';
+}
+function fmtUs(us) {
+  if (typeof us !== 'number' || !isFinite(us)) return '–';
+  if (us < 1000) return Math.round(us) + ' µs';
+  if (us < 1e6) return (us / 1000).toFixed(us < 1e4 ? 2 : 1) + ' ms';
+  return (us / 1e6).toFixed(2) + ' s';
+}
+function fmtUptime(ms) {
+  const s = Math.floor(num(ms) / 1000);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
+  const mi = Math.floor((s % 3600) / 60), se = s % 60;
+  if (d) return d + 'd ' + h + 'h';
+  if (h) return h + 'h ' + pad2(mi) + 'm';
+  return mi + 'm ' + pad2(se) + 's';
+}
+function fmtSpan(ms) {
+  const s = Math.round(num(ms) / 1000);
+  if (s < 120) return s + 's';
+  return Math.round(s / 60) + 'm';
+}
+
+/* ---- tier string parsing ---- */
+/* `tiers` is "host,ssd" in gpu,host,ssd,remote order.  Re-ordering here
+ * means a server that emits them in another order still colours right. */
+function parseTiers(s) {
+  if (Array.isArray(s)) return TIER_ORDER.filter(k => s.indexOf(k) >= 0);
+  if (typeof s !== 'string' || s === '') return [];
+  const have = s.split(',');
+  return TIER_ORDER.filter(k => have.indexOf(k) >= 0);
+}
+function tierMask(tiers) {
+  let m = 0;
+  for (const k of parseTiers(tiers)) m |= 1 << TIER_ORDER.indexOf(k);
+  return m;
+}
+/* "host:4,ssd:4" -> [{kind:'host',count:4},{kind:'ssd',count:4}] */
+function parseTierSummary(s) {
+  const out = [];
+  if (typeof s !== 'string' || !s) return out;
+  for (const part of s.split(',')) {
+    const i = part.indexOf(':');
+    if (i < 0) continue;
+    const kind = part.slice(0, i);
+    if (TIER_ORDER.indexOf(kind) < 0) continue;
+    out.push({ kind: kind, count: num(Number(part.slice(i + 1))) });
+  }
+  return out;
+}
+
+/* ---- normalisation: tolerate empty / partial payloads ---- */
+function normLat(o) {
+  const s = (o && typeof o === 'object') ? o : {};
+  return { count: num(s.count), p50: num(s.p50), p90: num(s.p90), p99: num(s.p99), max: num(s.max) };
+}
+function normTier(kind, t) {
+  const s = (t && typeof t === 'object') ? t : {};
+  const out = { kind: kind, enabled: !!s.enabled };
+  for (const k of TIER_KEYS) out[k] = num(s[k]);
+  out.latency_us = normLat(s.latency_us);
+  return out;
+}
+/* Returns a fully populated metrics object, or null when the payload is
+ * not an object at all (empty body, `[]`, `null`, …). */
+function normalizeMetrics(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const c = (raw.counters && typeof raw.counters === 'object') ? raw.counters : {};
+  const counters = {};
+  for (const k of COUNTER_KEYS) counters[k] = num(c[k]);
+
+  const src = Array.isArray(raw.tiers) ? raw.tiers : [];
+  const tiers = TIER_ORDER.map(kind => {
+    /* Look the tier up by `kind` instead of trusting the array index: the
+     * contract fixes the order, but this keeps us correct if it is ever
+     * violated and always yields exactly four entries. */
+    let found = null;
+    for (const t of src) if (t && t.kind === kind) { found = t; break; }
+    return normTier(kind, found);
+  });
+
+  const lat = (raw.latency_us && typeof raw.latency_us === 'object') ? raw.latency_us : {};
+  const io = (raw.io && typeof raw.io === 'object') ? raw.io : {};
+  const mem = (raw.memory && typeof raw.memory === 'object') ? raw.memory : {};
+  const pt = (raw.prefix_tree && typeof raw.prefix_tree === 'object') ? raw.prefix_tree : {};
+  const res = (pt.tier_residency && typeof pt.tier_residency === 'object') ? pt.tier_residency : {};
+  const lay = (raw.layout && typeof raw.layout === 'object') ? raw.layout : {};
+  const cfg = (raw.config && typeof raw.config === 'object') ? raw.config : {};
+
+  return {
+    schema: num(raw.schema, 1),
+    ts_unix_ms: num(raw.ts_unix_ms),
+    uptime_ms: num(raw.uptime_ms),
+    namespace: typeof raw.namespace === 'string' ? raw.namespace : '',
+    layout: {
+      num_layers: num(lay.num_layers), num_kv_heads: num(lay.num_kv_heads),
+      head_dim: num(lay.head_dim), page_tokens: num(lay.page_tokens),
+      dtype_bytes: num(lay.dtype_bytes), kv_split: num(lay.kv_split),
+      block_bytes: num(lay.block_bytes), page_bytes: num(lay.page_bytes)
+    },
+    config: {
+      chunk_tokens: num(cfg.chunk_tokens), host_bytes: num(cfg.host_bytes),
+      ssd_bytes: num(cfg.ssd_bytes), gpu_bytes: num(cfg.gpu_bytes),
+      remote_bytes: num(cfg.remote_bytes),
+      eviction_policy: typeof cfg.eviction_policy === 'string' ? cfg.eviction_policy : '',
+      write_behind: !!cfg.write_behind, promote_on_hit: !!cfg.promote_on_hit,
+      async_load: !!cfg.async_load, trace_capacity: num(cfg.trace_capacity),
+      trace_sample_every: num(cfg.trace_sample_every)
+    },
+    counters: counters,
+    tiers: tiers,
+    latency_us: { lookup: normLat(lat.lookup), load: normLat(lat.load), store: normLat(lat.store) },
+    io: {
+      engine: typeof io.engine === 'string' ? io.engine : '',
+      uring_available: !!io.uring_available, uring_enabled: !!io.uring_enabled,
+      registered_buffers: !!io.registered_buffers, fixed_files: !!io.fixed_files,
+      o_direct: !!io.o_direct, gds_available: !!io.gds_available, gds_enabled: !!io.gds_enabled,
+      rdma_available: !!io.rdma_available,
+      rdma_mode: typeof io.rdma_mode === 'string' ? io.rdma_mode : '',
+      workers: num(io.workers), queue_depth: num(io.queue_depth)
+    },
+    memory: {
+      hugepage_requested: !!mem.hugepage_requested, hugepage_active: !!mem.hugepage_active,
+      arena_bytes: num(mem.arena_bytes), arena_used_bytes: num(mem.arena_used_bytes),
+      slab_bytes: num(mem.slab_bytes), slots_total: num(mem.slots_total),
+      slots_used: num(mem.slots_used), mlocked: !!mem.mlocked,
+      free_list_reuse: num(mem.free_list_reuse)
+    },
+    prefix_tree: {
+      pages: num(pt.pages), leaves: num(pt.leaves), max_depth: num(pt.max_depth),
+      roots: num(pt.roots), avg_depth: num(pt.avg_depth),
+      tier_residency: { gpu: num(res.gpu), host: num(res.host), ssd: num(res.ssd), remote: num(res.remote) }
+    }
+  };
+}
+
+function normalizeTrace(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = Array.isArray(raw.events) ? raw.events : [];
+  const events = [];
+  for (const e of src) {
+    if (!e || typeof e !== 'object') continue;
+    const ev = Object.assign({}, e);
+    ev.seq = num(e.seq);
+    ev.ts_us = num(e.ts_us);
+    events.push(ev);
+  }
+  events.sort((a, b) => a.seq - b.seq);
+  let last = num(raw.last_seq, -1);
+  if (last < 0 && events.length) last = events[events.length - 1].seq;  // derive when absent
+  return { schema: num(raw.schema, 1), events: events, last_seq: Math.max(0, last), dropped: num(raw.dropped) };
+}
+
+function normalizeTree(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = Array.isArray(raw.nodes) ? raw.nodes : [];
+  const seen = Object.create(null);
+  const nodes = [];
+  for (const n of src) {
+    if (!n || typeof n !== 'object') continue;
+    const id = typeof n.id === 'string' ? n.id : '';
+    if (!id || seen[id]) continue;           // ids must be unique in a response
+    seen[id] = true;
+    const tiers = parseTiers(n.tiers);
+    nodes.push({
+      id: id,
+      parent: typeof n.parent === 'string' ? n.parent : '',
+      depth: Math.max(0, num(n.depth)),
+      children: num(n.children),
+      tiers: tiers,
+      hits: Math.max(0, num(n.hits)),
+      last_access_us: num(n.last_access_us),
+      bytes: num(n.bytes)
+    });
+  }
+  return {
+    schema: num(raw.schema, 1), truncated: !!raw.truncated,
+    max_nodes: num(raw.max_nodes), nodes: nodes
+  };
+}
+
+/* ---- KPIs ---- */
+function kpiRates(m) {
+  if (!m || !m.counters) return { pageHitRate: null, tokenReuse: null };
+  const c = m.counters;
+  return {
+    /* clamped: a miscounting server must never push the gauge out of range */
+    pageHitRate: c.lookup_pages_probed > 0 ? clamp01(c.lookup_pages_hit / c.lookup_pages_probed) : null,
+    tokenReuse: c.lookup_tokens > 0 ? clamp01(c.matched_tokens / c.lookup_tokens) : null
+  };
+}
+
+/* ---- counter deltas / reset detection ---- */
+function detectReset(prev, cur) {
+  if (!prev || !cur) return { reset: false, reason: '' };
+  if (num(cur.uptime_ms) < num(prev.uptime_ms)) {
+    return { reset: true, reason: 'uptime_ms went backwards (' + num(prev.uptime_ms) + ' -> ' + num(cur.uptime_ms) + ')' };
+  }
+  for (const k of MONOTONIC_COUNTERS) {
+    if (num(cur.counters[k]) < num(prev.counters[k])) {
+      return { reset: true, reason: 'counter ' + k + ' decreased (' + num(prev.counters[k]) + ' -> ' + num(cur.counters[k]) + ')' };
+    }
+  }
+  for (let i = 0; i < TIER_ORDER.length; i++) {
+    for (const k of MONOTONIC_TIER_KEYS) {
+      const a = num(prev.tiers[i][k]), b = num(cur.tiers[i][k]);
+      if (b < a) return { reset: true, reason: 'tier ' + TIER_ORDER[i] + '.' + k + ' decreased (' + a + ' -> ' + b + ')' };
+    }
+  }
+  return { reset: false, reason: '' };
+}
+
+function delta(prev, cur, key) {
+  return Math.max(0, num(cur.counters[key]) - num(prev ? prev.counters[key] : 0));
+}
+
+/* One sample of every chart.  `prev` must be non-null: the very first
+ * poll has no baseline, and using the lifetime totals as a delta would
+ * draw a huge spike at the left edge. */
+function buildPoint(prev, cur, tMs, intervalMs) {
+  if (!prev || !cur) return null;
+  const pt = { t: num(tMs) };
+  const probed = delta(prev, cur, 'lookup_pages_probed');
+  const hit = delta(prev, cur, 'lookup_pages_hit');
+  /* Interval hit rate, not the lifetime ratio — the KPI card shows the
+   * lifetime one, the chart shows what the last interval looked like. */
+  pt.hitRate = probed > 0 ? clamp01(hit / probed) : 0;
+  for (let i = 0; i < TIER_ORDER.length; i++) {
+    pt['hit_' + TIER_ORDER[i]] = Math.max(0, num(cur.tiers[i].hits) - num(prev.tiers[i].hits));
+  }
+  /* Prefer the server clock; fall back to the poll interval when the
+   * server does not advance ts_unix_ms (or reports it in another unit). */
+  let dt = num(cur.ts_unix_ms) - num(prev.ts_unix_ms);
+  if (!(dt > 0)) dt = num(intervalMs, 1000);
+  const scale = 1000 / dt;
+  pt.readBps = delta(prev, cur, 'io_read_bytes') * scale;
+  pt.writeBps = delta(prev, cur, 'io_write_bytes') * scale;
+  /* Percentiles are not counters: pass the current value straight
+   * through (they are windowed estimates on the engine side). */
+  pt.lat_lookup_p50 = num(cur.latency_us.lookup.p50);
+  pt.lat_lookup_p99 = num(cur.latency_us.lookup.p99);
+  pt.lat_load_p50 = num(cur.latency_us.load.p50);
+  pt.lat_load_p99 = num(cur.latency_us.load.p99);
+  pt.lat_store_p50 = num(cur.latency_us.store.p50);
+  pt.lat_store_p99 = num(cur.latency_us.store.p99);
+  return pt;
+}
+
+/* Bounded time series.  When the buffer exceeds `max` points every pair
+ * is merged (rates averaged, per-interval counts summed) so the whole
+ * history stays on screen at roughly `max/2 .. max` points. */
+function Series(max) {
+  this.max = max || 300;
+  this.pts = [];
+}
+Series.prototype.push = function (p) {
+  if (!p) return;
+  this.pts.push(p);
+  if (this.pts.length > this.max) this.halve();
+};
+Series.prototype.halve = function () {
+  const src = this.pts, out = [];
+  for (let i = 0; i + 1 < src.length; i += 2) {
+    const a = src[i], b = src[i + 1], o = {};
+    const keys = Object.keys(a);
+    for (const k of Object.keys(b)) if (keys.indexOf(k) < 0) keys.push(k);
+    for (const k of keys) {
+      const va = num(a[k]), vb = num(b[k]);
+      o[k] = SUM_KEYS.indexOf(k) >= 0 ? (va + vb) : (va + vb) / 2;
+    }
+    out.push(o);
+  }
+  if (src.length % 2) out.push(Object.assign({}, src[src.length - 1]));
+  this.pts = out;
+};
+Series.prototype.values = function (key) {
+  return this.pts.map(p => num(p[key]));
+};
+Series.prototype.clear = function () { this.pts = []; };
+
+/* ---- chart axis ticks ---- */
+function niceStep(raw) {
+  if (!(raw > 0)) return 1;
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const n = raw / mag;
+  return (n <= 1 ? 1 : (n <= 2 ? 2 : (n <= 5 ? 5 : 10))) * mag;
+}
+/* Linear: 1/2/5*10^k steps.  Log: 1/2/5*10^k inside [lo,hi]. */
+function niceTicks(lo, hi, count, log) {
+  const out = [];
+  if (!isFinite(lo) || !isFinite(hi)) return out;
+  if (hi < lo) { const t = lo; lo = hi; hi = t; }
+  const n = Math.max(2, count || 4);
+  if (log) {
+    const a = Math.max(1e-9, lo), b = Math.max(a, hi);
+    const e0 = Math.floor(Math.log10(a)), e1 = Math.ceil(Math.log10(b));
+    /* Thin the 1/2/5 ladder out as the decade span grows, otherwise a
+     * 4-decade latency axis gets ~15 labels in a 150px-tall chart. */
+    const span = e1 - e0;
+    const mults = span >= 3 ? [1] : (span >= 2 ? [1, 2] : [1, 2, 5]);
+    for (let e = e0; e <= e1; e++) {
+      for (const m of mults) {
+        const v = m * Math.pow(10, e);
+        if (v >= a * 0.999 && v <= b * 1.001) out.push(v);
+      }
+    }
+    if (!out.length) out.push(a, b);
+    return out;
+  }
+  if (hi === lo) { hi = lo + 1; }
+  const step = niceStep((hi - lo) / n);
+  const first = Math.ceil(lo / step - 1e-9) * step;
+  for (let v = first; v <= hi + step * 1e-6 && out.length < 64; v += step) {
+    out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  }
+  return out;
+}
+
+/* ---- prefix tree layout ---- */
+/* Layered diagram: y = depth, x = column inside the depth row, taken in
+ * the BFS order the server sent.  Rows are centred against the widest
+ * row.  Two defensive derivations, both documented because the contract
+ * does not promise them:
+ *   - a node whose parent is present but whose `depth` is not greater
+ *     than its parent's is pushed one level below the parent;
+ *   - a child that would land directly under its parent is nudged half a
+ *     column sideways, so parent and child are never vertically stacked
+ *     (an edge would be invisible there). */
+function layoutTree(tree, opts) {
+  const nodes = (tree && Array.isArray(tree.nodes)) ? tree.nodes : [];
+  /* Dense trees get tighter spacing.  A BFS row layout is as wide as its
+   * widest level, so at ~500 nodes the roomy defaults would turn the
+   * fitted view into a band of 1px dots. */
+  const dense = nodes.length > 120;
+  const o = Object.assign(
+    dense ? { colSpacing: 32, rowSpacing: 52, nodeR: 5.5, pad: 24 }
+          : { colSpacing: 46, rowSpacing: 78, nodeR: 9, pad: 28 },
+    opts || {});
+  const byId = Object.create(null);
+  for (const n of nodes) byId[n.id] = n;
+
+  const parentOf = Object.create(null);
+  const kids = Object.create(null);
+  const roots = [];
+  for (const n of nodes) {
+    const p = (n.parent && n.parent !== n.id && byId[n.parent]) ? n.parent : '';
+    parentOf[n.id] = p;
+    if (p === '') roots.push(n.id);
+    else (kids[p] || (kids[p] = [])).push(n.id);
+  }
+
+  /* depth, made monotone along edges */
+  const depth = Object.create(null);
+  for (const n of nodes) {                       // BFS order: parents first
+    const p = parentOf[n.id];
+    let d = num(n.depth);
+    if (p !== '') {
+      const pd = depth[p];
+      if (!(d > pd)) d = pd + 1;
+    }
+    depth[n.id] = d;
+  }
+
+  const levels = [];
+  for (const n of nodes) {
+    const d = depth[n.id];
+    while (levels.length <= d) levels.push([]);
+    levels[d].push(n.id);
+  }
+  let maxCols = 1;
+  for (const l of levels) if (l.length > maxCols) maxCols = l.length;
+
+  const col = Object.create(null);
+  for (let d = 0; d < levels.length; d++) {
+    const ids = levels[d], off = (maxCols - ids.length) / 2;
+    for (let i = 0; i < ids.length; i++) col[ids[i]] = off + i;
+  }
+  for (const n of nodes) {                       // nudge children off their parent
+    const p = parentOf[n.id];
+    if (p === '') continue;
+    if (Math.abs(col[n.id] - col[p]) < 0.5) col[n.id] = col[p] + 0.5;
+  }
+
+  let maxHits = 0;
+  for (const n of nodes) if (n.hits > maxHits) maxHits = n.hits;
+
+  const outNodes = [];
+  for (const n of nodes) {
+    const t = n.hits / (maxHits || 1);
+    outNodes.push({
+      id: n.id, parent: parentOf[n.id], depth: depth[n.id],
+      x: o.pad + col[n.id] * o.colSpacing,
+      y: o.pad + depth[n.id] * o.rowSpacing,
+      /* size encodes hits; sqrt keeps a hot node from dwarfing the rest */
+      r: o.nodeR * (0.75 + 1.25 * Math.sqrt(t)),
+      hits: n.hits, bytes: n.bytes, tiers: n.tiers,
+      last_access_us: n.last_access_us, children: n.children
+    });
+  }
+  const pos = Object.create(null);
+  for (const n of outNodes) pos[n.id] = n;
+
+  const edges = [];
+  for (const n of outNodes) {
+    if (n.parent === '') continue;
+    const p = pos[n.parent];
+    edges.push({ from: n.parent, to: n.id, x1: p.x, y1: p.y, x2: n.x, y2: n.y });
+  }
+
+  const depthMax = levels.length ? levels.length - 1 : 0;
+  return {
+    nodes: outNodes, edges: edges, levels: levels.length,
+    width: o.pad * 2 + Math.max(1, maxCols - 1) * o.colSpacing + o.nodeR * 2,
+    height: o.pad * 2 + depthMax * o.rowSpacing + o.nodeR * 2,
+    colSpacing: o.colSpacing, rowSpacing: o.rowSpacing,
+    maxHits: maxHits
+  };
+}
+
+/* SVG arc between two angles (radians, 0 = +x, clockwise on screen). */
+function arcPath(cx, cy, r, a0, a1) {
+  if (!isFinite(cx) || !isFinite(cy) || !isFinite(r) || !isFinite(a0) || !isFinite(a1) || !(r > 0)) return '';
+  const large = (a1 - a0) > Math.PI ? 1 : 0;
+  const f = v => v.toFixed(2);
+  return 'M' + f(cx + r * Math.cos(a0)) + ' ' + f(cy + r * Math.sin(a0)) +
+         'A' + f(r) + ' ' + f(r) + ' 0 ' + large + ' 1 ' +
+         f(cx + r * Math.cos(a1)) + ' ' + f(cy + r * Math.sin(a1));
+}
+
+/* ---- events ---- */
+const HAY = new WeakMap();
+function eventHaystack(e) {
+  let h = HAY.get(e);
+  if (h === undefined) {
+    const parts = [];
+    for (const k of Object.keys(e)) parts.push(k + '=' + e[k]);
+    h = parts.join(' ').toLowerCase();
+    HAY.set(e, h);
+  }
+  return h;
+}
+/* `types` = null/empty means "no type filter".  `text` matches any
+ * `field=value` pair or bare value, case-insensitively. */
+function filterEvents(events, types, text) {
+  const tset = (types && types.length) ? new Set(types) : null;
+  const q = (text || '').trim().toLowerCase();
+  const out = [];
+  if (!Array.isArray(events)) return out;
+  for (const e of events) {
+    if (!e) continue;
+    if (tset && !tset.has(e.type)) continue;
+    if (q && eventHaystack(e).indexOf(q) < 0) continue;
+    out.push(e);
+  }
+  return out;
+}
+/* Append keeping ascending seq order, dropping anything we already have
+ * (a re-poll with a stale `since`), then trim to `cap` newest. */
+function appendEvents(buf, events, cap) {
+  const out = buf.slice();
+  let last = out.length ? out[out.length - 1].seq : -Infinity;
+  const sorted = events.slice().sort((a, b) => a.seq - b.seq);
+  for (const e of sorted) {
+    if (!(e.seq > last)) continue;
+    out.push(e);
+    last = e.seq;
+  }
+  const c = cap || 5000;
+  return out.length > c ? out.slice(out.length - c) : out;
+}
+/* One-line human summary; derived client-side from the raw fields. */
+function describeEvent(e) {
+  if (!e) return '';
+  const kb = (e.bytes !== undefined && e.bytes !== null) ? fmtBytes(num(e.bytes)) : '';
+  const lat = (e.lat_us !== undefined && e.lat_us !== null) ? fmtUs(num(e.lat_us)) : '';
+  switch (e.type) {
+    case 'lookup':
+      return (e.req || '-') + ' ' + fmtInt(num(e.tokens)) + ' tok -> ' + num(e.matched_pages) + '/' +
+             num(e.pages) + ' pages, ' + fmtInt(num(e.matched_tokens)) + ' tok' + (lat ? ', ' + lat : '');
+    case 'page_hit': return (e.key || '?') + ' @' + (e.tier || '?') + (kb ? ' ' + kb : '');
+    case 'page_miss': return (e.key || '?') + ' not resident';
+    case 'load':
+    case 'store': {
+      /* Re-render the tier mix from the parsed summary so a malformed
+       * "kind:count" string degrades instead of leaking into the table. */
+      const mix = parseTierSummary(e.tiers).map(x => x.kind + ':' + x.count).join(',');
+      return (e.req || '-') + ' ' + fmtInt(num(e.pages)) + ' pages' + (kb ? ' ' + kb : '') +
+             (mix ? ' [' + mix + ']' : '') + (lat ? ' ' + lat : '') + (e.async ? ' async' : '');
+    }
+    case 'promote':
+      return (e.key || '?') + ' ' + (e.from || '?') + ' -> ' + (e.to || '?') + (kb ? ' ' + kb : '') + (lat ? ' ' + lat : '');
+    case 'evict':
+    case 'reject':
+      return (e.key || '?') + ' @' + (e.tier || '?') + (e.reason ? ' (' + e.reason + ')' : '') + (kb ? ' ' + kb : '');
+    case 'io':
+      return (e.op || '?') + ' @' + (e.tier || '?') + (kb ? ' ' + kb : '') + (lat ? ' ' + lat : '') +
+             (e.engine ? ' via ' + e.engine : '');
+    case 'flush': return 'pending ' + num(e.pending) + (lat ? ' ' + lat : '');
+    case 'error': return (e.what || 'error') + (e.detail ? ': ' + e.detail : '') + (e.key ? ' ' + e.key : '');
+    default: return JSON.stringify(e);
+  }
+}
+
+/* ---- synthetic demo source (never real telemetry) ---- */
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const DEMO_PAGE_BYTES = 917504;
+function demoTree(n, rnd) {
+  const nodes = [], ids = Object.create(null), queue = [];
+  const newId = () => {
+    let id;
+    do {
+      id = '';
+      for (let i = 0; i < 4; i++) id += ('00000000' + Math.floor(rnd() * 4294967296).toString(16)).slice(-4);
+    } while (ids[id]);
+    ids[id] = true;
+    return id;
+  };
+  const pickTiers = () => {
+    const out = [];
+    if (rnd() < 0.25) out.push('gpu');
+    if (rnd() < 0.7) out.push('host');
+    if (rnd() < 0.8) out.push('ssd');
+    if (rnd() < 0.08) out.push('remote');
+    return out.join(',');
+  };
+  const mk = (parent, depth) => {
+    const nd = {
+      id: newId(), parent: parent, depth: depth, children: 0,
+      tiers: pickTiers(), hits: Math.round(rnd() * rnd() * 60),
+      last_access_us: Math.round(rnd() * 90000), bytes: DEMO_PAGE_BYTES
+    };
+    nodes.push(nd);
+    return nd;
+  };
+  for (let i = 0; i < 6 && nodes.length < n; i++) queue.push(mk('', 0));
+  while (nodes.length < n) {
+    if (!queue.length) { queue.push(mk('', 0)); continue; }   // never return a short tree
+    const p = queue.shift();
+    let k = p.depth >= 10 ? 0 : Math.floor(rnd() * 4.3);
+    k = Math.min(k, n - nodes.length);
+    p.children = k;
+    for (let i = 0; i < k; i++) queue.push(mk(p.id, p.depth + 1));
+  }
+  return nodes;   // already breadth-first
+}
+function createDemo(seed) {
+  const rnd = mulberry32((seed >>> 0) || 20240601);
+  const treeNodes = demoTree(760, rnd);
+  const t0 = Date.now();          // uptime and trace timestamps are relative to this
+  let lastMs = 0, seq = 0, events = [];
+  const c = {};
+  for (const k of COUNTER_KEYS) c[k] = 0;
+  const tiers = [
+    { kind: 'gpu', enabled: true, capacity_bytes: 2 * 1024 * 1024 * 1024, pages: 0, cap: 2300 },
+    { kind: 'host', enabled: true, capacity_bytes: 4 * 1024 * 1024 * 1024, pages: 0, cap: 4600 },
+    { kind: 'ssd', enabled: true, capacity_bytes: 20 * 1024 * 1024 * 1024, pages: 0, cap: 22000 },
+    { kind: 'remote', enabled: false, capacity_bytes: 0, pages: 0, cap: 0 }
+  ];
+  for (const t of tiers) {
+    t.hits = 0; t.misses = 0; t.evictions = 0; t.promote_in = 0; t.promote_out = 0;
+    t.writes = 0; t.read_bytes = 0; t.write_bytes = 0; t.used_bytes = 0;
+    t.latency_us = { count: 0, p50: 0, p90: 0, p99: 0, max: 0 };
+  }
+  const lat = {
+    lookup: { count: 0, p50: 3, p90: 9, p99: 21, max: 88 },
+    load: { count: 0, p50: 310, p90: 900, p99: 2400, max: 5100 },
+    store: { count: 0, p50: 40, p90: 120, p99: 400, max: 900 }
+  };
+  const jitter = (base) => Math.max(1, Math.round(base * (0.8 + 0.45 * rnd())));
+  const reqName = (i) => 'r-' + (i % 40);
+
+  function metrics(nowMs) {
+    /* First call: pretend one interval has already elapsed, otherwise the
+     * "delta since last poll" would be the whole Unix epoch. */
+    if (!lastMs) lastMs = nowMs - 1000;
+    const dt = Math.max(0, nowMs - lastMs) / 1000;
+    lastMs = nowMs;
+    const r = rate => rate * dt * (0.55 + 0.9 * rnd());
+    const lookups = Math.round(r(18));
+    const probed = lookups * (10 + Math.floor(rnd() * 9));
+    const hit = Math.min(probed, Math.round(probed * (0.3 + 0.55 * rnd())));
+    const miss = probed - hit;
+    const loads = Math.round(miss * 0.9);
+    const stores = Math.round(loads * 0.55);
+    const promos = Math.round(hit * 0.07);
+
+    c.lookups += lookups;
+    c.lookup_pages_probed += probed;
+    c.lookup_pages_hit += hit;
+    c.lookup_pages_miss += miss;
+    c.lookup_tokens += probed * 16;
+    c.matched_tokens += hit * 16;
+    c.load_pages += loads; c.load_bytes += loads * DEMO_PAGE_BYTES;
+    c.store_pages += stores; c.store_bytes += stores * DEMO_PAGE_BYTES;
+    c.promotions += promos;
+    c.evictions += Math.round(stores * 0.1);
+    c.rejected_no_room += rnd() < 0.05 * dt ? 1 : 0;
+    c.io_read_ops += loads; c.io_write_ops += stores;
+    c.io_read_bytes += loads * DEMO_PAGE_BYTES;
+    c.io_write_bytes += stores * DEMO_PAGE_BYTES;
+    c.pending_writes = Math.round(rnd() * 48 * Math.min(1, dt * 3));
+    c.queue_depth_peak = Math.max(c.queue_depth_peak, 32 + Math.round(rnd() * 48));
+
+    /* tiers: gpu and host fill up, then evict; ssd keeps growing */
+    const share = { gpu: 0.35, host: 0.45, ssd: 0.2, remote: 0 };
+    for (const t of tiers) {
+      if (!t.enabled) continue;
+      const h = Math.round(hit * share[t.kind] * (0.6 + 0.8 * rnd()));
+      t.hits += h;
+      t.misses += Math.round(miss * share[t.kind]);
+      t.pages = Math.min(t.cap, t.pages + Math.round(stores * share[t.kind]));
+      if (t.pages >= t.cap) {
+        const ev = Math.round(stores * share[t.kind]);
+        t.evictions += ev; t.pages = Math.max(0, t.pages - ev);
+      }
+      t.writes += Math.round(stores * share[t.kind]);
+      t.write_bytes += Math.round(stores * share[t.kind]) * DEMO_PAGE_BYTES;
+      const rd = Math.round(loads * share[t.kind]);
+      t.read_bytes += rd * DEMO_PAGE_BYTES;
+      t.promote_in += t.kind === 'gpu' ? promos : (t.kind === 'host' ? Math.round(promos * 0.6) : 0);
+      t.promote_out += t.kind === 'ssd' ? Math.round(promos * 0.6) : (t.kind === 'host' ? Math.round(promos * 0.4) : 0);
+      t.used_bytes = t.pages * DEMO_PAGE_BYTES;
+      const base = t.kind === 'gpu' ? 2 : (t.kind === 'host' ? 40 : (t.kind === 'ssd' ? 320 : 900));
+      t.latency_us = {
+        count: t.hits + t.misses,
+        p50: jitter(base), p90: jitter(base * 3), p99: jitter(base * 8), max: jitter(base * 16)
+      };
+    }
+    for (const k of Object.keys(lat)) {
+      const base = k === 'lookup' ? 3 : (k === 'load' ? 310 : 40);
+      lat[k] = {
+        count: lat[k].count + lookups,
+        p50: jitter(base), p90: jitter(base * 3), p99: jitter(base * 8), max: jitter(base * 16)
+      };
+    }
+    const residency = { gpu: tiers[0].pages, host: tiers[1].pages, ssd: tiers[2].pages, remote: 0 };
+    return normalizeMetrics({
+      schema: 1, ts_unix_ms: nowMs, uptime_ms: Math.max(0, Math.round(nowMs - t0)),
+      namespace: 'demo-synthetic',
+      layout: { num_layers: 28, num_kv_heads: 8, head_dim: 128, page_tokens: 16, dtype_bytes: 2,
+                kv_split: 0, block_bytes: 32768, page_bytes: DEMO_PAGE_BYTES },
+      config: { chunk_tokens: 16, host_bytes: 4 * 1024 * 1024 * 1024, ssd_bytes: 20 * 1024 * 1024 * 1024,
+                gpu_bytes: 2 * 1024 * 1024 * 1024, remote_bytes: 0, eviction_policy: 'lru',
+                write_behind: true, promote_on_hit: true, async_load: true,
+                trace_capacity: 4096, trace_sample_every: 1 },
+      counters: c, tiers: tiers, latency_us: lat,
+      io: { engine: 'posix-pool', uring_available: true, uring_enabled: false, registered_buffers: false,
+            fixed_files: false, o_direct: true, gds_available: false, gds_enabled: false,
+            rdma_available: false, rdma_mode: 'mock-shm', workers: 8, queue_depth: 256 },
+      memory: { hugepage_requested: true, hugepage_active: true, arena_bytes: 4 * 1024 * 1024 * 1024,
+                arena_used_bytes: tiers[1].used_bytes, slab_bytes: DEMO_PAGE_BYTES,
+                slots_total: 4600, slots_used: tiers[1].pages, mlocked: false, free_list_reuse: 120 },
+      prefix_tree: { pages: treeNodes.length, leaves: treeNodes.filter(n => n.children === 0).length,
+                     max_depth: treeNodes.reduce((m, n) => Math.max(m, n.depth), 0),
+                     roots: 6, avg_depth: 6.4, tier_residency: residency }
+    });
+  }
+
+  function trace(since, limit) {
+    const nowUs = Math.max(0, Math.round((Date.now() - t0) * 1000));
+    const want = 14 + Math.floor(rnd() * 10);
+    for (let i = 0; i < want; i++) {
+      seq++;
+      const req = reqName(seq);
+      const key = treeNodes[Math.floor(rnd() * treeNodes.length)].id;
+      const tier = TIER_ORDER[1 + Math.floor(rnd() * 2)];
+      const base = { seq: seq, ts_us: nowUs + i * 137, type: 'page_hit', req: req, page: i % 16,
+                     key: key, tier: tier, bytes: DEMO_PAGE_BYTES, lat_us: 0 };
+      const roll = rnd();
+      let e = base;
+      if (roll < 0.14) e = { seq: seq, ts_us: base.ts_us, type: 'lookup', req: req, tokens: 256, pages: 16,
+                             matched_pages: 12, matched_tokens: 192, lat_us: 3 + Math.floor(rnd() * 9) };
+      else if (roll < 0.22) e = { seq: seq, ts_us: base.ts_us, type: 'page_miss', req: req, page: 12, key: key };
+      else if (roll < 0.32) e = { seq: seq, ts_us: base.ts_us, type: 'load', req: req, pages: 12,
+                                  bytes: 12 * DEMO_PAGE_BYTES, tiers: 'ssd:12', lat_us: 300 + Math.floor(rnd() * 400), async: true };
+      else if (roll < 0.42) e = { seq: seq, ts_us: base.ts_us, type: 'store', req: req, pages: 4,
+                                  bytes: 4 * DEMO_PAGE_BYTES, tiers: 'host:4,ssd:4', lat_us: 40 + Math.floor(rnd() * 60), async: true };
+      else if (roll < 0.50) e = { seq: seq, ts_us: base.ts_us, type: 'promote', key: key, from: 'ssd', to: 'host',
+                                  bytes: DEMO_PAGE_BYTES, lat_us: 39 };
+      else if (roll < 0.57) e = { seq: seq, ts_us: base.ts_us, type: 'evict', key: key, tier: 'host',
+                                  reason: 'capacity', bytes: DEMO_PAGE_BYTES };
+      else if (roll < 0.62) e = { seq: seq, ts_us: base.ts_us, type: 'reject', key: key, tier: 'host',
+                                  reason: 'no_room', bytes: DEMO_PAGE_BYTES };
+      else if (roll < 0.72) e = { seq: seq, ts_us: base.ts_us, type: 'io', op: rnd() < 0.5 ? 'read' : 'write',
+                                  tier: tier, bytes: DEMO_PAGE_BYTES, lat_us: 90 + Math.floor(rnd() * 200), engine: 'posix-pool' };
+      else if (roll < 0.78) e = { seq: seq, ts_us: base.ts_us, type: 'flush', pending: Math.round(rnd() * 8), lat_us: 90 };
+      else if (roll < 0.80) e = { seq: seq, ts_us: base.ts_us, type: 'error', what: 'checksum', key: key, detail: 'crc32 mismatch' };
+      events.push(Object.assign({ type: 'page_hit' }, e));
+    }
+    if (events.length > 4096) events = events.slice(events.length - 4096);
+    const s = Math.max(0, num(since));
+    const lim = Math.max(1, Math.min(5000, num(limit, 200)));
+    const out = [];
+    for (const e of events) { if (e.seq > s && out.length < lim) out.push(e); }
+    return { schema: 1, events: out, last_seq: seq, dropped: 0 };
+  }
+
+  function tree(maxNodes) {
+    const n = Math.max(1, Math.min(5000, num(maxNodes, 512)));
+    const slice = treeNodes.slice(0, n);
+    return { schema: 1, truncated: treeNodes.length > n, max_nodes: n, nodes: slice };
+  }
+
+  return { metrics: metrics, trace: trace, tree: tree, synthetic: true };
+}
+
+/* Everything a headless test may need. */
+global.KVFLOW_PURE = {
+  TIER_ORDER: TIER_ORDER, TIER_COLORS: TIER_COLORS,
+  EVENT_TYPES: EVENT_TYPES, EVENT_COLORS: EVENT_COLORS,
+  COUNTER_KEYS: COUNTER_KEYS, MONOTONIC_COUNTERS: MONOTONIC_COUNTERS,
+  TIER_KEYS: TIER_KEYS, MONOTONIC_TIER_KEYS: MONOTONIC_TIER_KEYS,
+  SUM_KEYS: SUM_KEYS,
+  num: num, clamp01: clamp01,
+  fmtInt: fmtInt, fmtBytes: fmtBytes, fmtRate: fmtRate, fmtPct: fmtPct,
+  fmtUs: fmtUs, fmtUptime: fmtUptime, fmtSpan: fmtSpan,
+  parseTiers: parseTiers, tierMask: tierMask, parseTierSummary: parseTierSummary,
+  normalizeMetrics: normalizeMetrics, normalizeTrace: normalizeTrace, normalizeTree: normalizeTree,
+  kpiRates: kpiRates, detectReset: detectReset, delta: delta, buildPoint: buildPoint,
+  Series: Series, niceStep: niceStep, niceTicks: niceTicks,
+  layoutTree: layoutTree, arcPath: arcPath,
+  filterEvents: filterEvents, appendEvents: appendEvents, describeEvent: describeEvent,
+  eventHaystack: eventHaystack,
+  createDemo: createDemo, demoTree: demoTree, mulberry32: mulberry32
+};
+
+/* =====================================================================
+ * 2. DOM / RENDERING / POLLING  (only runs after DOMContentLoaded)
+ * ===================================================================== */
+
+const S = {
+  apiBase: '', intervalMs: 1000, paused: false, demo: null, demoOn: false,
+  metrics: null, prev: null,
+  series: new Series(300),
+  events: [], filtered: [], lastSeq: 0, dropped: 0, droppedTotal: 0, droppedSeen: 0, gap: 0,
+  tree: null, layout: null, view: null, userMovedView: false, mini: null,
+  types: new Set(EVENT_TYPES), text: '',
+  selected: null,
+  online: false, lastOk: 0, errors: {}, resets: 0, lastReset: '',
+  busy: { metrics: false, trace: false, tree: false },
+  timers: {}, badgeSig: '', bannerSig: '', flash: null, scrollRaf: 0
+};
+
+const EVENT_CAP = 5000;
+const ROW_H = 22;
+const LOG_FLOOR = 1;   // µs; log charts clamp to this so 0 does not explode
+
+function $(id) { return document.getElementById(id); }
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                  .replace(/"/g, '&quot;');
+}
+function f1(n) { return num(n).toFixed(1); }
+
+/* ---------------- fetching ---------------- */
+async function fetchJson(url, timeoutMs) {
+  const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, ctl ? { signal: ctl.signal, cache: 'no-store' } : { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const txt = await res.text();
+    if (!txt) throw new Error('empty body');
+    return JSON.parse(txt);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+/* One entry point for both the real engine and the synthetic source, so
+ * the polling code below never has to care which one is active. */
+async function api(path, query) {
+  if (S.demoOn && S.demo) {
+    const q = new URLSearchParams(query || '');
+    if (path === '/api/metrics') return S.demo.metrics(Date.now());
+    if (path === '/api/trace') return S.demo.trace(num(Number(q.get('since') || 0)), num(Number(q.get('limit') || 200)));
+    if (path === '/api/tree') return S.demo.tree(num(Number(q.get('max_nodes') || 512)));
+    if (path === '/api/health') return { ok: true, schema: 1 };
+    if (path === '/api/snapshot') {
+      return { schema: 1, synthetic: true, metrics: S.demo.metrics(Date.now()),
+               trace: S.demo.trace(0, 500), tree: S.demo.tree(512) };
+    }
+    throw new Error('not found');
+  }
+  return fetchJson(S.apiBase + path + (query ? '?' + query : ''), Math.max(2500, S.intervalMs * 2));
+}
+
+/* ---------------- polling ---------------- */
+async function guard(name, fn) {
+  if (S.busy[name]) return;            // never overlap two polls of one endpoint
+  S.busy[name] = true;
+  try { await fn(); delete S.errors[name]; }
+  catch (e) { S.errors[name] = (e && e.message) ? e.message : String(e); }
+  finally { S.busy[name] = false; }
+  renderStatus();
+}
+
+async function pollMetrics() {
+  const raw = await api('/api/metrics', '');
+  const m = normalizeMetrics(raw);
+  if (!m) throw new Error('empty or invalid /api/metrics payload');
+  if (num(raw.schema, 1) !== 1) S.errors.schema = 'unexpected schema ' + raw.schema + ' (expected 1)';
+  else delete S.errors.schema;
+
+  const r = detectReset(S.prev, m);
+  if (r.reset) {
+    /* Engine restarted (or the counters were reset): the old series is
+     * meaningless, so start a fresh one and re-read the trace from 0. */
+    S.series.clear();
+    S.prev = null;
+    S.events = [];
+    S.lastSeq = 0;
+    S.resets++;
+    S.lastReset = r.reason;
+  }
+  const pt = buildPoint(S.prev, m, m.ts_unix_ms > 0 ? m.ts_unix_ms : Date.now(), S.intervalMs);
+  S.series.push(pt);
+  S.prev = m;
+  S.metrics = m;
+  S.online = true;
+  S.lastOk = Date.now();
+  renderHeader(); renderKpis(); renderTiers(); renderCharts();
+}
+
+async function pollTrace() {
+  const raw = await api('/api/trace', 'since=' + S.lastSeq + '&limit=500');
+  const t = normalizeTrace(raw);
+  if (!t) throw new Error('empty or invalid /api/trace payload');
+
+  if (t.last_seq < S.lastSeq) {          // engine restarted underneath us
+    S.events = []; S.lastSeq = 0; S.droppedSeen = 0;
+  }
+  /* Client-side gap detection: the contract only tells us how many events
+   * the ring overwrote (`dropped`), not how many we missed in *this*
+   * window, so we derive it from the seq range we can see. */
+  const expected = t.last_seq - S.lastSeq;
+  const got = t.events.filter(e => e.seq > S.lastSeq).length;
+  S.gap = Math.max(0, expected - got);
+
+  const ddrop = t.dropped >= S.droppedSeen ? t.dropped - S.droppedSeen : 0;   // 0 after a restart
+  S.dropped = ddrop;                 // dropped since the previous poll
+  S.droppedTotal = t.dropped;        // lifetime total from the ring
+  S.droppedSeen = t.dropped;
+
+  S.events = appendEvents(S.events, t.events, EVENT_CAP);
+  S.lastSeq = Math.max(S.lastSeq, t.last_seq);
+  S.online = true;
+  S.lastOk = Date.now();
+  refilter();
+  renderEvents();
+  /* A full page means the ring is ahead of us: catch up immediately
+   * instead of waiting a whole interval. */
+  if (t.events.length >= 500) setTimeout(() => guard('trace', pollTrace), 0);
+}
+
+async function pollTree() {
+  const raw = await api('/api/tree', 'max_nodes=512');
+  const t = normalizeTree(raw);
+  if (!t) throw new Error('empty or invalid /api/tree payload');
+  S.tree = t;
+  S.online = true;
+  S.lastOk = Date.now();
+  renderTree();
+}
+
+/* ---------------- status / banner ---------------- */
+function renderStatus() {
+  const dot = $('status-dot');
+  const cls = S.paused ? 'warn' : (S.online && !S.errors.metrics ? 'ok' : 'bad');
+  dot.className = 'dot ' + cls;
+  dot.title = S.paused ? 'polling paused'
+    : (S.errors.metrics ? 'engine offline: ' + S.errors.metrics : 'engine online');
+
+  const b = $('banner');
+  const parts = [];
+  let kind = '';
+  if (S.demoOn) {
+    kind = 'demo';
+    parts.push('<b>SYNTHETIC DEMO DATA</b> — generated locally, this is not real engine telemetry.');
+  } else if (S.errors.metrics) {
+    kind = 'bad';
+    parts.push('<b>engine offline</b> — ' + esc(S.errors.metrics) + '. Retrying every ' + S.intervalMs + ' ms' +
+      (S.lastOk ? ' (last good poll ' + Math.round((Date.now() - S.lastOk) / 1000) + ' s ago)' : '') + '.');
+    if (S.apiBase === '' && location.protocol === 'file:') {
+      parts.push(' Opened from <code>file://</code> with no API base — append <code>?api=http://127.0.0.1:9110</code>.');
+    }
+    parts.push('<button id="banner-demo">Use demo data</button>');
+  }
+  if (S.paused) { kind = kind || 'warn'; parts.push('<b>paused</b> — showing the last polled state.'); }
+  if (S.errors.trace) parts.push(' trace: ' + esc(S.errors.trace));
+  if (S.errors.tree) parts.push(' tree: ' + esc(S.errors.tree));
+  if (S.errors.schema) { kind = kind || 'warn'; parts.push(' <b>' + esc(S.errors.schema) + '</b>'); }
+  if (S.flash && Date.now() < S.flash.until) { kind = kind || 'bad'; parts.push(' <b>' + esc(S.flash.msg) + '</b>'); }
+  if (S.resets) parts.push(' counter reset detected (' + S.resets + '): ' + esc(S.lastReset) + ' — series restarted.');
+  const html = parts.join(' ');
+  /* Only touch innerHTML when the text actually changed: rebuilding it
+   * every second would swallow clicks on the "Use demo data" button. */
+  if (html !== S.bannerSig) {
+    S.bannerSig = html;
+    b.className = 'banner' + (parts.length ? ' show ' + kind : '');
+    b.innerHTML = html;
+    const bd = $('banner-demo');
+    if (bd) bd.onclick = () => { $('chk-demo').checked = true; setDemo(true); };
+  }
+  document.body.classList.toggle('offline', !S.demoOn && !!S.errors.metrics);
+
+  $('lastok').textContent = S.lastOk
+    ? 'last poll ' + Math.max(0, Math.round((Date.now() - S.lastOk) / 1000)) + ' s ago'
+    : 'never polled';
+}
+
+/* ---------------- header ---------------- */
+function badge(label, value, on, title, cls) {
+  return '<span class="badge ' + (cls || (on ? 'on' : 'off')) + '" title="' + esc(title) + '">' +
+         esc(label) + ' <b>' + esc(value) + '</b></span>';
+}
+function renderHeader() {
+  const m = S.metrics;
+  $('ns').textContent = m && m.namespace ? m.namespace : '–';
+  $('uptime').textContent = 'uptime ' + (m ? fmtUptime(m.uptime_ms) : '–');
+  $('uptime').title = m ? 'uptime_ms ' + fmtInt(m.uptime_ms) + ' · ts_unix_ms ' + fmtInt(m.ts_unix_ms) : '';
+
+  if (!m) return;
+  const io = m.io, mem = m.memory, lay = m.layout, cfg = m.config;
+  const yn = v => v ? 'on' : 'off';
+  const ioTitle = 'io\n' +
+    'engine: ' + io.engine + '\n' +
+    'io_uring: ' + yn(io.uring_enabled) + ' (available: ' + yn(io.uring_available) + ')\n' +
+    'registered_buffers: ' + yn(io.registered_buffers) + ' · fixed_files: ' + yn(io.fixed_files) + '\n' +
+    'o_direct: ' + yn(io.o_direct) + '\n' +
+    'gds: ' + yn(io.gds_enabled) + ' (available: ' + yn(io.gds_available) + ')\n' +
+    'rdma: ' + (io.rdma_mode || 'off') + ' (available: ' + yn(io.rdma_available) + ')\n' +
+    'workers: ' + io.workers + ' · queue_depth: ' + io.queue_depth;
+  const memTitle = 'memory\n' +
+    'hugepage: ' + yn(mem.hugepage_active) + ' (requested: ' + yn(mem.hugepage_requested) + ')\n' +
+    'arena: ' + fmtBytes(mem.arena_used_bytes) + ' / ' + fmtBytes(mem.arena_bytes) + '\n' +
+    'slab: ' + fmtBytes(mem.slab_bytes) + ' · slots ' + fmtInt(mem.slots_used) + '/' + fmtInt(mem.slots_total) + '\n' +
+    'mlocked: ' + yn(mem.mlocked) + ' · free_list_reuse: ' + fmtInt(mem.free_list_reuse);
+  const layTitle = 'layout\n' +
+    lay.num_layers + ' layers × ' + lay.num_kv_heads + ' kv heads × ' + lay.head_dim + ' dim\n' +
+    'page_tokens: ' + lay.page_tokens + ' · dtype_bytes: ' + lay.dtype_bytes + ' · kv_split: ' + lay.kv_split + '\n' +
+    'block_bytes: ' + fmtBytes(lay.block_bytes) + ' · page_bytes: ' + fmtBytes(lay.page_bytes);
+  const cfgTitle = 'config\n' +
+    'chunk_tokens: ' + cfg.chunk_tokens + ' · eviction: ' + cfg.eviction_policy + '\n' +
+    'gpu ' + fmtBytes(cfg.gpu_bytes) + ' · host ' + fmtBytes(cfg.host_bytes) + ' · ssd ' + fmtBytes(cfg.ssd_bytes) +
+    ' · remote ' + fmtBytes(cfg.remote_bytes) + '\n' +
+    'write_behind: ' + yn(cfg.write_behind) + ' · promote_on_hit: ' + yn(cfg.promote_on_hit) +
+    ' · async_load: ' + yn(cfg.async_load) + '\n' +
+    'trace_capacity: ' + fmtInt(cfg.trace_capacity) + ' · sample_every: ' + cfg.trace_sample_every;
+
+  const rdmaOn = !!io.rdma_mode && ['off', 'none', 'disabled'].indexOf(io.rdma_mode) < 0;
+  const html =
+    badge('engine', io.engine || '?', !!io.engine, ioTitle) +
+    badge('uring', yn(io.uring_enabled), io.uring_enabled, ioTitle) +
+    badge('o_direct', yn(io.o_direct), io.o_direct, ioTitle) +
+    badge('gds', yn(io.gds_enabled), io.gds_enabled, ioTitle) +
+    badge('rdma', io.rdma_mode || 'off', rdmaOn, ioTitle) +
+    badge('hugepage', yn(mem.hugepage_active), mem.hugepage_active, memTitle) +
+    badge('mlocked', yn(mem.mlocked), mem.mlocked, memTitle) +
+    badge('io', 'workers ' + io.workers + ' · qd ' + io.queue_depth, true, ioTitle, 'info') +
+    badge('arena', fmtBytes(mem.arena_used_bytes) + '/' + fmtBytes(mem.arena_bytes), true, memTitle, 'info') +
+    badge('layout', lay.num_layers + '×' + lay.num_kv_heads + '×' + lay.head_dim, true, layTitle, 'info') +
+    badge('config', cfg.eviction_policy || '?', true, cfgTitle, 'info');
+  if (html !== S.badgeSig) { S.badgeSig = html; $('badges').innerHTML = html; }
+}
+
+/* ---------------- KPI cards ---------------- */
+function renderKpis() {
+  const m = S.metrics;
+  if (!m) return;
+  const c = m.counters, k = kpiRates(m);
+  let dots = '';
+  for (const t of m.tiers) {
+    dots += '<span style="color:' + TIER_COLORS[t.kind] + '">' + t.kind + ' <b>' + fmtInt(t.pages) + '</b></span>';
+  }
+  const cards = [
+    ['Page hit rate', k.pageHitRate === null ? '–' : fmtPct(k.pageHitRate, 1),
+      fmtInt(c.lookup_pages_hit) + ' / ' + fmtInt(c.lookup_pages_probed) + ' pages probed',
+      k.pageHitRate === null ? 0 : k.pageHitRate],
+    ['Token reuse', k.tokenReuse === null ? '–' : fmtPct(k.tokenReuse, 1),
+      fmtInt(c.matched_tokens) + ' / ' + fmtInt(c.lookup_tokens) + ' tokens',
+      k.tokenReuse === null ? 0 : k.tokenReuse],
+    /* Headline = distinct pages in the prefix tree; the dots below are the
+     * per-tier replica counts, which sum to more than that when a page is
+     * resident in several tiers. */
+    ['Pages resident', fmtInt(m.prefix_tree.pages),
+      'distinct pages in the tree · depth ' + fmtInt(m.prefix_tree.max_depth) + ' · replicas per tier below',
+      0, dots],
+    ['Evictions', fmtInt(c.evictions),
+      'rejects: ' + fmtInt(c.rejected_no_room) + ' no_room · ' + fmtInt(c.rejected_missing_parent) +
+      ' parent · ' + fmtInt(c.rejected_checksum) + ' crc', 0],
+    ['Promotions', fmtInt(c.promotions),
+      'promote_on_hit ' + (m.config.promote_on_hit ? 'on' : 'off') + ' · ' + fmtInt(c.load_pages) + ' pages loaded', 0],
+    ['Pending writes', fmtInt(c.pending_writes),
+      'queue peak ' + fmtInt(c.queue_depth_peak) + ' · write_behind ' + (m.config.write_behind ? 'on' : 'off'), 0]
+  ];
+  let h = '';
+  for (const cd of cards) {
+    h += '<div class="kpi"><div class="k">' + esc(cd[0]) + '</div><div class="v">' + esc(cd[1]) + '</div>' +
+      (cd[3] ? '<div class="bar"><i style="width:' + f1(clamp01(cd[3]) * 100) + '%"></i></div>' : '') +
+      (cd[4] ? '<div class="tierdots">' + cd[4] + '</div>' : '') +
+      '<div class="s">' + esc(cd[2]) + '</div></div>';
+  }
+  $('kpis').innerHTML = h;
+}
+
+/* ---------------- tier table ---------------- */
+function renderTiers() {
+  const m = S.metrics;
+  if (!m) return;
+  let h = '';
+  for (const t of m.tiers) {
+    const col = TIER_COLORS[t.kind];
+    const frac = t.capacity_bytes > 0 ? clamp01(t.used_bytes / t.capacity_bytes) : 0;
+    const lat = t.latency_us;
+    const cell = v => (lat.count > 0 ? fmtUs(v) : '–');
+    h += '<tr class="' + (t.enabled ? '' : 'off') + '">' +
+      '<td class="tiername"><i style="background:' + col + '"></i>' + t.kind + '</td>' +
+      '<td><span class="pill ' + (t.enabled ? 'on' : 'off') + '">' + (t.enabled ? 'on' : 'off') + '</span></td>' +
+      '<td><span class="ubar"><i style="width:' + f1(frac * 100) + '%;background:' + col + '"></i></span>' +
+        fmtBytes(t.used_bytes) + ' / ' + fmtBytes(t.capacity_bytes) + '</td>' +
+      '<td>' + fmtInt(t.pages) + '</td>' +
+      '<td>' + fmtInt(t.hits) + '</td>' +
+      '<td>' + fmtInt(t.misses) + '</td>' +
+      '<td>' + fmtInt(t.evictions) + '</td>' +
+      '<td>' + fmtInt(t.promote_in) + '</td>' +
+      '<td>' + fmtInt(t.promote_out) + '</td>' +
+      '<td>' + fmtBytes(t.read_bytes) + '</td>' +
+      '<td>' + fmtBytes(t.write_bytes) + '</td>' +
+      '<td>' + cell(lat.p50) + '</td><td>' + cell(lat.p90) + '</td>' +
+      '<td>' + cell(lat.p99) + '</td><td>' + cell(lat.max) + '</td></tr>';
+  }
+  $('tier-body').innerHTML = h;
+  const en = m.tiers.filter(t => t.enabled).map(t => t.kind).join(', ');
+  $('tier-note').textContent = 'enabled: ' + (en || 'none') + ' · tier latency = per-tier op latency';
+}
+
+/* ---------------- charts ---------------- */
+function drawChart(canvas, pts, spec) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cssW = canvas.clientWidth || 320, cssH = canvas.clientHeight || 150;
+  const wantW = Math.round(cssW * dpr), wantH = Math.round(cssH * dpr);
+  if (canvas.width !== wantW || canvas.height !== wantH) { canvas.width = wantW; canvas.height = wantH; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const m = { l: 58, r: 8, t: 8, b: 18 };
+  const pw = Math.max(10, cssW - m.l - m.r), ph = Math.max(10, cssH - m.t - m.b);
+  const log = spec.yScale === 'log';
+  const val = (p, k) => { const v = num(p[k]); return log ? Math.max(v, LOG_FLOOR) : v; };
+
+  let lo = Infinity, hi = -Infinity;
+  for (const p of pts) {
+    for (const s of spec.series) {
+      const v = val(p, s.key);
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+  }
+  ctx.font = '10px ui-monospace,Menlo,Consolas,monospace';
+  if (!isFinite(lo) || pts.length < 2) {
+    ctx.fillStyle = '#596579';
+    ctx.fillText(pts.length ? 'collecting…' : 'no data yet', m.l, m.t + ph / 2);
+    return;
+  }
+  if (spec.yMin !== undefined) lo = spec.yMin;
+  if (spec.yMax !== undefined) hi = spec.yMax;
+  if (hi <= lo) {
+    if (log) { lo = Math.max(LOG_FLOOR, lo / 10); hi = hi * 10; }
+    else hi = lo + Math.max(1, Math.abs(lo) * 0.1);
+  }
+  const llo = log ? Math.log10(lo) : 0, lhi = log ? Math.log10(hi) : 0;
+  const yOf = v => log
+    ? m.t + ph * (1 - (Math.log10(Math.max(v, lo)) - llo) / (lhi - llo || 1))
+    : m.t + ph * (1 - (v - lo) / (hi - lo));
+  const n = pts.length;
+  const xOf = i => m.l + pw * i / (n - 1);
+
+  /* grid + y labels */
+  ctx.strokeStyle = '#1a222d'; ctx.lineWidth = 1;
+  ctx.fillStyle = '#7d8b9d'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (const tk of niceTicks(lo, hi, 4, log)) {
+    const y = Math.round(yOf(tk)) + 0.5;
+    if (y < m.t - 1 || y > m.t + ph + 1) continue;
+    ctx.beginPath(); ctx.moveTo(m.l, y); ctx.lineTo(m.l + pw, y); ctx.stroke();
+    ctx.fillText(spec.fmtY(tk), m.l - 5, y);
+  }
+  /* frame */
+  ctx.strokeStyle = '#2f3b4b';
+  ctx.beginPath();
+  ctx.moveTo(m.l + 0.5, m.t); ctx.lineTo(m.l + 0.5, m.t + ph + 0.5); ctx.lineTo(m.l + pw, m.t + ph + 0.5);
+  ctx.stroke();
+  /* x labels: relative time span */
+  const span = num(pts[n - 1].t) - num(pts[0].t);
+  ctx.fillStyle = '#596579'; ctx.textBaseline = 'top';
+  ctx.textAlign = 'left'; ctx.fillText('-' + fmtSpan(span), m.l, m.t + ph + 4);
+  ctx.textAlign = 'right'; ctx.fillText('now', m.l + pw, m.t + ph + 4);
+
+  /* series */
+  for (const s of spec.series) {
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = s.dash ? 1 : 1.6;
+    ctx.setLineDash(s.dash ? [3, 3] : []);
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = xOf(i), y = yOf(val(pts[i], s.key));
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+}
+
+const CHART_SPECS = [
+  { id: 'c-hit', yScale: 'linear', yMin: 0, yMax: 1, fmtY: v => fmtPct(v, 0),
+    series: [{ key: 'hitRate', label: 'interval hit rate', color: '#4cc2ff' }] },
+  { id: 'c-tierhit', yScale: 'linear', yMin: 0, fmtY: v => fmtInt(v),
+    series: TIER_ORDER.map(k => ({ key: 'hit_' + k, label: k, color: TIER_COLORS[k] })) },
+  { id: 'c-io', yScale: 'linear', yMin: 0, fmtY: v => fmtRate(v),
+    series: [{ key: 'readBps', label: 'read', color: '#58a6ff' },
+             { key: 'writeBps', label: 'write', color: '#f0883e' }] },
+  { id: 'c-lat', yScale: 'log', fmtY: v => fmtUs(v),
+    series: [
+      { key: 'lat_lookup_p50', label: 'lookup p50', color: '#58a6ff' },
+      { key: 'lat_lookup_p99', label: 'lookup p99', color: '#58a6ff', dash: true },
+      { key: 'lat_load_p50', label: 'load p50', color: '#4cc2ff' },
+      { key: 'lat_load_p99', label: 'load p99', color: '#4cc2ff', dash: true },
+      { key: 'lat_store_p50', label: 'store p50', color: '#f0883e' },
+      { key: 'lat_store_p99', label: 'store p99', color: '#f0883e', dash: true }
+    ] }
+];
+
+function legendHtml(series) {
+  return series.map(s => '<span style="color:' + s.color + '"><i class="' + (s.dash ? 'dash' : '') +
+    '" style="background:' + (s.dash ? 'none' : s.color) + '"></i>' + esc(s.label) + '</span>').join('');
+}
+function renderCharts() {
+  const pts = S.series.pts;
+  for (const spec of CHART_SPECS) drawChart($(spec.id), pts, spec);
+}
+
+/* ---------------- prefix tree ---------------- */
+function renderTree() {
+  const svg = $('tree');
+  const t = S.tree;
+  const info = $('tree-info');
+  if (!t || !t.nodes.length) {
+    svg.innerHTML = '<text x="24" y="34" fill="#596579" font-family="monospace" font-size="12">no prefix-tree nodes</text>';
+    info.textContent = 'tree is empty';
+    return;
+  }
+  const lay = layoutTree(t);
+  S.layout = lay;
+  if (!S.view || !S.userMovedView) S.view = autoView(lay);
+  applyView();
+
+  /* edges first so nodes paint on top */
+  let h = '<g stroke="#3b4a5e" stroke-opacity="0.55" fill="none" stroke-width="1">';
+  for (const e of lay.edges) {
+    const dy = (e.y2 - e.y1) * 0.5;
+    h += '<path d="M' + f1(e.x1) + ' ' + f1(e.y1) + 'C' + f1(e.x1) + ' ' + f1(e.y1 + dy) + ' ' +
+         f1(e.x2) + ' ' + f1(e.y2 - dy) + ' ' + f1(e.x2) + ' ' + f1(e.y2) + '"/>';
+  }
+  h += '</g><g>';
+  for (const n of lay.nodes) {
+    const fastest = n.tiers.length ? n.tiers[0] : null;
+    const col = fastest ? TIER_COLORS[fastest] : '#596579';
+    h += '<g class="node" data-id="' + esc(n.id) + '">';
+    h += '<circle class="body" cx="' + f1(n.x) + '" cy="' + f1(n.y) + '" r="' + f1(n.r) +
+         '" fill="' + col + '" fill-opacity="0.28" stroke="' + col + '" stroke-opacity="0.75" stroke-width="1"/>';
+    /* residency ring: one quarter arc per tier slot, lit when that tier
+     * holds a replica.  Fixed slots keep the ring readable at any size. */
+    const rr = n.r + 3.5;
+    h += '<circle cx="' + f1(n.x) + '" cy="' + f1(n.y) + '" r="' + f1(rr) +
+         '" fill="none" stroke="#1c2530" stroke-width="3"/>';
+    const mask = tierMask(n.tiers);
+    for (let i = 0; i < 4; i++) {
+      if (!(mask & (1 << i))) continue;
+      const kind = TIER_ORDER[i];
+      const a0 = -Math.PI / 2 + i * Math.PI / 2 + 0.06;
+      const a1 = a0 + Math.PI / 2 - 0.12;
+      h += '<path d="' + arcPath(n.x, n.y, rr, a0, a1) + '" fill="none" stroke="' + TIER_COLORS[kind] +
+           '" stroke-width="3"/>';
+    }
+    if (n.depth === 0) {
+      h += '<text x="' + f1(n.x) + '" y="' + f1(n.y - rr - 5) + '" fill="#7d8b9d" font-family="monospace" ' +
+           'font-size="9" text-anchor="middle">' + esc(n.id.slice(0, 8)) + '</text>';
+    }
+    h += '</g>';
+  }
+  h += '</g>';
+  svg.innerHTML = h;
+
+  const trunc = t.truncated
+    ? ' · TRUNCATED at max_nodes=' + t.max_nodes + ' (server kept the connected prefixes near the roots)'
+    : '';
+  info.textContent = t.nodes.length + ' nodes · ' + lay.levels + ' levels · ' + lay.edges.length + ' edges · ' +
+    'max hits ' + lay.maxHits + ' · ring = replica per tier (gpu,host,ssd,remote clockwise from 12 o\'clock) · ' +
+    'radius = hits · wheel = zoom, drag = pan, minimap = jump' + trunc;
+  info.style.color = t.truncated ? 'var(--warn)' : '';
+  renderMini();
+}
+
+/* Minimap: the whole tree at a glance plus the current viewport, so a
+ * 500-node diagram stays navigable when the fitted nodes are tiny. */
+const MINI = { w: 230, h: 120 };
+function renderMini() {
+  const lay = S.layout, svg = $('tree-mini');
+  if (!lay || !lay.nodes.length) { svg.innerHTML = ''; return; }
+  /* Hug the tree's aspect ratio: a very wide tree gets a short minimap
+   * instead of a mostly empty box. */
+  const mh = Math.max(46, Math.min(MINI.h, Math.round(MINI.w * lay.height / lay.width)));
+  svg.style.height = mh + 'px';
+  svg.setAttribute('viewBox', '0 0 ' + MINI.w + ' ' + mh);
+  const sc = Math.min(MINI.w / lay.width, mh / lay.height);
+  const ox = (MINI.w - lay.width * sc) / 2, oy = (mh - lay.height * sc) / 2;
+  S.mini = { sc: sc, ox: ox, oy: oy, h: mh };
+  let h = '';
+  for (const n of lay.nodes) {
+    const col = n.tiers.length ? TIER_COLORS[n.tiers[0]] : '#596579';
+    h += '<rect x="' + f1(ox + n.x * sc - 1) + '" y="' + f1(oy + n.y * sc - 1) +
+         '" width="2" height="2" fill="' + col + '"/>';
+  }
+  h += '<rect id="mini-vp" x="0" y="0" width="0" height="0" fill="#4cc2ff22" stroke="#4cc2ff" stroke-width="1"/>';
+  svg.innerHTML = h;
+  updateMiniVp();
+}
+function updateMiniVp() {
+  const v = S.view, m = S.mini, el = $('mini-vp');
+  if (!v || !m || !el) return;
+  const x = Math.max(0, m.ox + v.x * m.sc), y = Math.max(0, m.oy + v.y * m.sc);
+  const w = Math.min(MINI.w - x, v.w * m.sc), hh = Math.min(m.h - y, v.h * m.sc);
+  el.setAttribute('x', f1(x)); el.setAttribute('y', f1(y));
+  el.setAttribute('width', f1(Math.max(2, w))); el.setAttribute('height', f1(Math.max(2, hh)));
+}
+
+function applyView() {
+  const v = S.view;
+  if (!v) return;
+  $('tree').setAttribute('viewBox', f1(v.x) + ' ' + f1(v.y) + ' ' + f1(v.w) + ' ' + f1(v.h));
+  updateMiniVp();
+}
+/* Initial view.  Fitting a 500-node BFS layout into a wide panel shrinks
+ * the nodes to a couple of pixels, so when the fitted scale is too small
+ * to read we start zoomed in on the roots instead — the minimap still
+ * shows the whole tree, and "Fit" gives the overview on demand. */
+function autoView(lay) {
+  const wrap = $('treewrap');
+  const availW = wrap.clientWidth || 1200, availH = wrap.clientHeight || 520;
+  const fit = Math.min(availW / lay.width, availH / lay.height);
+  if (fit >= 0.45 || !lay.nodes.length) return { x: 0, y: 0, w: lay.width, h: lay.height };
+  const w = Math.min(lay.width, 26 * lay.colSpacing);
+  const h = w * availH / availW;
+  const rootX = lay.nodes[0].x;                     // rows are centred, so roots are mid-width
+  return { x: Math.max(0, Math.min(lay.width - w, rootX - w / 2)), y: 0, w: w, h: h };
+}
+function zoomAt(fx, fy, k) {
+  const v = S.view;
+  if (!v) return;
+  const lay = S.layout;
+  const px = v.x + fx * v.w, py = v.y + fy * v.h;
+  const nw = Math.max(120, Math.min((lay ? lay.width : 800) * 1.5, v.w * k));
+  const nh = nw * v.h / v.w;
+  S.view = { x: px - fx * nw, y: py - fy * nh, w: nw, h: nh };
+  S.userMovedView = true;
+  applyView();
+}
+function fitTree() {
+  if (!S.layout) return;
+  S.view = { x: 0, y: 0, w: S.layout.width, h: S.layout.height };
+  S.userMovedView = true;      // an explicit choice: stop auto-framing on refresh
+  applyView();
+}
+function treeTip(id, cx, cy) {
+  const tip = $('tree-tip');
+  const n = S.layout && S.layout.nodes.filter(x => x.id === id)[0];
+  if (!n) { tip.style.display = 'none'; return; }
+  const tiers = n.tiers.length ? n.tiers.join(', ') : '(none — not resident)';
+  tip.innerHTML = '<b>' + esc(n.id) + '</b><br>' +
+    'depth ' + n.depth + ' · children ' + n.children + '<br>' +
+    'hits ' + fmtInt(n.hits) + '<br>' +
+    'bytes ' + fmtBytes(n.bytes) + '<br>' +
+    'last access ' + fmtUs(n.last_access_us) + '<br>' +
+    'tiers ' + esc(tiers);
+  const wrap = $('treewrap').getBoundingClientRect();
+  let x = cx - wrap.left + 14, y = cy - wrap.top + 14;
+  if (x + 250 > wrap.width) x = Math.max(4, cx - wrap.left - 250);
+  if (y + 100 > wrap.height) y = Math.max(4, cy - wrap.top - 100);
+  tip.style.left = x + 'px';
+  tip.style.top = y + 'px';
+  tip.style.display = 'block';
+}
+
+/* ---------------- events ---------------- */
+function refilter() {
+  S.filtered = filterEvents(S.events, Array.from(S.types), S.text);
+}
+/* The chip row is built once and then only mutated in place: a poll that
+ * re-created the buttons would drop clicks landing between mousedown and
+ * mouseup. */
+function buildChips() {
+  let h = '<span class="chip" data-type="__all">all</span>';
+  for (const t of EVENT_TYPES) {
+    h += '<span class="chip" data-type="' + t + '">' + t + '<span class="n"></span></span>';
+  }
+  $('chips').innerHTML = h;
+}
+function renderChips() {
+  const counts = Object.create(null);
+  for (const e of S.events) counts[e.type] = (counts[e.type] || 0) + 1;
+  const chips = $('chips').querySelectorAll('[data-type]');
+  for (let i = 0; i < chips.length; i++) {
+    const el = chips[i], t = el.getAttribute('data-type');
+    if (t === '__all') { el.classList.toggle('on', S.types.size === EVENT_TYPES.length); continue; }
+    const on = S.types.has(t);
+    el.classList.toggle('on', on);
+    el.style.color = on ? EVENT_COLORS[t] : '';
+    const n = el.querySelector('.n');
+    const txt = String(counts[t] || 0);
+    if (n.textContent !== txt) n.textContent = txt;
+  }
+}
+function rowHtml(e, i) {
+  const sel = S.selected && S.selected.seq === e.seq;
+  return '<div class="ev-row' + (sel ? ' sel' : '') + '" data-seq="' + e.seq + '" style="top:' + (i * ROW_H) + 'px">' +
+    '<span class="c-seq">' + e.seq + '</span>' +
+    '<span class="c-ts">' + esc(fmtUs(e.ts_us)) + '</span>' +
+    '<span class="c-type" style="color:' + (EVENT_COLORS[e.type] || '#8b98a9') + '">' + esc(e.type) + '</span>' +
+    '<span class="c-desc">' + esc(describeEvent(e)) + '</span></div>';
+}
+function renderEvents() {
+  const filt = S.filtered;
+  const scroll = $('ev-scroll');
+  $('ev-inner').style.height = (filt.length * ROW_H) + 'px';
+  const first = Math.max(0, Math.floor(scroll.scrollTop / ROW_H) - 1);
+  const vis = Math.ceil((scroll.clientHeight || 340) / ROW_H) + 3;
+  let h = '';
+  for (let i = first; i < Math.min(filt.length, first + vis); i++) {
+    h += rowHtml(filt[filt.length - 1 - i], i);     // newest first
+  }
+  $('ev-inner').innerHTML = h;
+
+  $('ev-count').textContent = S.events.length + ' buffered · ' + filt.length + ' shown · last_seq ' + S.lastSeq;
+  const notes = [];
+  if (S.dropped > 0) notes.push(S.dropped + ' event(s) dropped since the last poll');
+  else if (S.droppedTotal > 0) notes.push('trace ring has dropped ' + S.droppedTotal + ' event(s) in total');
+  if (S.gap > 0) notes.push('gap of ' + S.gap + ' seq between polls');
+  $('ev-note').textContent = notes.join(' · ');
+  renderChips();
+}
+function renderDetail() {
+  const e = S.selected;
+  $('ev-detail').textContent = e
+    ? JSON.stringify(e, null, 2) + '\n\n// summary\n' + describeEvent(e)
+    : 'click an event row to see its raw JSON';
+}
+
+/* ---------------- controls ---------------- */
+function startLoops() {
+  stopLoops();
+  S.timers.metrics = setInterval(() => guard('metrics', pollMetrics), S.intervalMs);
+  S.timers.trace = setInterval(() => guard('trace', pollTrace), S.intervalMs);
+  S.timers.tree = setInterval(() => guard('tree', pollTree), 5000);
+  guard('metrics', pollMetrics);
+  guard('trace', pollTrace);
+  guard('tree', pollTree);
+}
+function stopLoops() {
+  for (const k of Object.keys(S.timers)) { clearInterval(S.timers[k]); delete S.timers[k]; }
+}
+function setDemo(on) {
+  S.demoOn = !!on;
+  S.demo = on ? createDemo(20240601) : null;
+  if (on) { S.series.clear(); S.prev = null; S.events = []; S.lastSeq = 0; S.droppedSeen = 0; }
+  S.errors = {};
+  S.online = false;
+  $('api-base').textContent = on ? '(synthetic demo source)' : (S.apiBase || '(same origin)');
+  if (!S.paused) startLoops();
+  renderStatus();
+}
+function download(text, name) {
+  const blob = new Blob([text], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+async function exportSnapshot() {
+  try {
+    const obj = await api('/api/snapshot', '');
+    const name = 'kvflow-snapshot-' + (S.demoOn ? 'SYNTHETIC-' : '') + Date.now() + '.json';
+    download(JSON.stringify(obj, null, 2), name);
+    S.flash = null;
+  } catch (e) {
+    S.flash = { msg: 'snapshot failed — ' + ((e && e.message) || String(e)), until: Date.now() + 6000 };
+  }
+  renderStatus();
+}
+
+/* ---------------- boot ---------------- */
+function boot() {
+  const params = new URLSearchParams(location.search);
+  S.apiBase = (params.get('api') || '').replace(/\/+$/, '');
+  $('api-base').textContent = S.apiBase || '(same origin)';
+  if (params.get('demo') === '1') { $('chk-demo').checked = true; }
+
+  /* legends */
+  $('lg-tier').innerHTML = legendHtml(CHART_SPECS[1].series);
+  $('lg-io').innerHTML = legendHtml(CHART_SPECS[2].series);
+  $('lg-lat').innerHTML = legendHtml(CHART_SPECS[3].series);
+  $('lg-hit').textContent = 'interval hit rate (last poll)';
+  $('lg-tree').innerHTML = TIER_ORDER.map(k =>
+    '<span style="color:' + TIER_COLORS[k] + '"><i style="background:' + TIER_COLORS[k] + '"></i>' + k + '</span>').join('');
+
+  $('btn-pause').onclick = () => {
+    S.paused = !S.paused;
+    $('btn-pause').textContent = S.paused ? 'Resume' : 'Pause';
+    $('btn-pause').classList.toggle('active', S.paused);
+    if (S.paused) stopLoops(); else startLoops();
+    renderStatus();
+  };
+  $('sel-interval').onchange = (ev) => {
+    S.intervalMs = Number(ev.target.value) || 1000;
+    if (!S.paused) startLoops();
+  };
+  $('btn-export').onclick = exportSnapshot;
+  $('chk-demo').onchange = (ev) => setDemo(ev.target.checked);
+
+  /* tree interactions: wheel zoom around the cursor, drag to pan */
+  const svg = $('tree');
+  svg.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    const r = svg.getBoundingClientRect();
+    zoomAt((ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height, ev.deltaY < 0 ? 0.85 : 1.18);
+  }, { passive: false });
+  let drag = null;
+  svg.addEventListener('pointerdown', (ev) => {
+    if (!S.view) return;
+    drag = { x: ev.clientX, y: ev.clientY, vx: S.view.x, vy: S.view.y };
+    svg.classList.add('drag');
+    try { svg.setPointerCapture(ev.pointerId); } catch (e) { /* not fatal */ }
+  });
+  svg.addEventListener('pointermove', (ev) => {
+    if (!drag || !S.view) return;
+    const r = svg.getBoundingClientRect();
+    const sx = S.view.w / (r.width || 1), sy = S.view.h / (r.height || 1);
+    S.view.x = drag.vx - (ev.clientX - drag.x) * sx;
+    S.view.y = drag.vy - (ev.clientY - drag.y) * sy;
+    S.userMovedView = true;
+    applyView();
+  });
+  const endDrag = () => { drag = null; svg.classList.remove('drag'); };
+  svg.addEventListener('pointerup', endDrag);
+  svg.addEventListener('pointercancel', endDrag);
+  svg.addEventListener('mousemove', (ev) => {
+    const g = ev.target.closest ? ev.target.closest('[data-id]') : null;
+    if (g) treeTip(g.getAttribute('data-id'), ev.clientX, ev.clientY);
+    else $('tree-tip').style.display = 'none';
+  });
+  svg.addEventListener('mouseleave', () => { $('tree-tip').style.display = 'none'; });
+  $('btn-fit').onclick = fitTree;
+  $('btn-zin').onclick = () => zoomAt(0.5, 0.5, 0.8);
+  $('btn-zout').onclick = () => zoomAt(0.5, 0.5, 1.25);
+
+  /* minimap: click or drag to centre the viewport on that spot */
+  const mini = $('tree-mini');
+  const miniJump = (ev) => {
+    if (!S.mini || !S.view) return;
+    const r = mini.getBoundingClientRect();
+    const mx = (ev.clientX - r.left) * (MINI.w / (r.width || MINI.w));
+    const my = (ev.clientY - r.top) * (S.mini.h / (r.height || S.mini.h));
+    S.view.x = (mx - S.mini.ox) / S.mini.sc - S.view.w / 2;
+    S.view.y = (my - S.mini.oy) / S.mini.sc - S.view.h / 2;
+    S.userMovedView = true;
+    applyView();
+  };
+  let miniDrag = false;
+  mini.addEventListener('mousedown', (ev) => { miniDrag = true; miniJump(ev); });
+  window.addEventListener('mousemove', (ev) => { if (miniDrag) miniJump(ev); });
+  window.addEventListener('mouseup', () => { miniDrag = false; });
+
+  /* event table */
+  $('chips').addEventListener('click', (ev) => {
+    const chip = ev.target.closest('[data-type]');
+    if (!chip) return;
+    const t = chip.getAttribute('data-type');
+    if (t === '__all') S.types = new Set(EVENT_TYPES);
+    else if (S.types.has(t)) S.types.delete(t);
+    else S.types.add(t);
+    refilter(); renderEvents();
+  });
+  $('ev-filter').addEventListener('input', (ev) => {
+    S.text = ev.target.value;
+    refilter(); renderEvents();
+  });
+  $('ev-clear').onclick = () => {
+    S.text = ''; $('ev-filter').value = '';
+    S.types = new Set(EVENT_TYPES);
+    refilter(); renderEvents();
+  };
+  $('ev-scroll').addEventListener('scroll', () => {
+    if (S.scrollRaf) return;
+    S.scrollRaf = requestAnimationFrame(() => { S.scrollRaf = 0; renderEvents(); });
+  });
+  /* mousedown, not click: rows are re-rendered on every poll, so the
+   * element under the cursor may be gone before mouseup fires. */
+  $('ev-inner').addEventListener('mousedown', (ev) => {
+    const row = ev.target.closest('[data-seq]');
+    if (!row) return;
+    const seq = Number(row.getAttribute('data-seq'));
+    S.selected = S.filtered.filter(e => e.seq === seq)[0] || null;
+    renderDetail(); renderEvents();
+  });
+
+  window.addEventListener('resize', () => { renderCharts(); });
+  setInterval(renderStatus, 1000);
+
+  renderStatus(); renderDetail(); buildChips(); renderChips();
+  if ($('chk-demo').checked) setDemo(true); else startLoops();
+}
+
+/* The only thing this file does at load time is register the handler;
+ * everything DOM-related happens inside boot(). */
+if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+  document.addEventListener('DOMContentLoaded', boot);
+}
+
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+</script>
+</body>
+</html>

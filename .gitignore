@@ -1,0 +1,15 @@
+# Build outputs (CMake/Ninja/Make, sanitizer and verification builds).
+build*/
+*.o
+*.a
+*.so
+
+# Python / tooling caches.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# OS metadata and crash dumps.
+.DS_Store
+core
+core.*
