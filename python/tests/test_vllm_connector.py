@@ -27,6 +27,7 @@ except ImportError:  # pragma: no cover - the plain kvflow test env has no torch
     torch = None
 
 from kvflow import Engine
+from kvflow.engine import KvflowError
 from kvflow.mock_engine import tokens_for
 
 if torch is not None:
@@ -158,8 +159,51 @@ class ConnectorProtocolTest(TempDirCase):
 
         self.worker.wait_for_save()
         self.assertEqual(self.worker._published["r1"], 3)
-        self.assertGreater(self.engine.metrics()["counters"]["store_pages"], 3)
+        # All three pages were already cached by the lookup, so nothing is
+        # published again (the old behaviour gathered 36 MiB per request).
+        self.assertEqual(self.engine.metrics()["counters"]["store_pages"], 3)
         self.worker.clear_connector_metadata()
+
+    def test_a_hit_skips_republishing_the_cached_prefix(self):
+        """LMCache-style save cursor: only publish [hit_pages, computed)."""
+        tokens = tokens_for(42, 3 * CHUNK)
+        self._prefill(tokens, [0, 1, 2])
+        req = self._request(tokens)
+        self.sched.on_new_request(req)
+        self.assertEqual(self.sched.get_num_new_matched_tokens(req, 0)[0], 3 * CHUNK)
+        meta = self.sched.build_connector_meta(self._output([0, 1, 2], tokens))
+        self.assertEqual(meta.stores[0].skip_pages, 3)
+        before = self.engine.metrics()["counters"]["store_pages"]
+        self.worker.bind_connector_metadata(meta)
+        self.worker.start_load_kv(None)
+        self.worker.wait_for_save()
+        self.assertEqual(self.engine.metrics()["counters"]["store_pages"], before)
+        self.assertEqual(self.worker._published["r1"], 3)
+        self.worker.clear_connector_metadata()
+
+    def test_a_failed_restore_falls_back_to_publishing(self):
+        tokens = tokens_for(43, 3 * CHUNK)
+        self._prefill(tokens, [0, 1, 2])
+        req = self._request(tokens)
+        self.sched.on_new_request(req)
+        self.sched.get_num_new_matched_tokens(req, 0)
+        blocks = types.SimpleNamespace(get_block_ids=lambda: ([0, 1, 2],))
+        self.sched.update_state_after_alloc(req, blocks, 3 * CHUNK)
+        meta = self.sched.build_connector_meta(self._output([0, 1, 2], tokens))
+        self.assertEqual(meta.stores[0].skip_pages, 3)
+        before = self.engine.metrics()["counters"]["store_pages"]
+        original = self.worker._adapter.restore
+        self.worker._adapter.restore = lambda *a, **k: (_ for _ in ()).throw(
+            KvflowError(-4, "simulated eviction race"))
+        try:
+            self.worker.bind_connector_metadata(meta)
+            self.worker.start_load_kv(None)
+            self.assertIn("r1", self.worker._restore_failed)
+            self.worker.wait_for_save()
+        finally:
+            self.worker._adapter.restore = original
+            self.worker.clear_connector_metadata()
+        self.assertEqual(self.engine.metrics()["counters"]["store_pages"], before + 3)
 
     def test_a_lookup_endpoint_from_another_engine_is_rejected(self):
         tokens = tokens_for(42, 3 * CHUNK)

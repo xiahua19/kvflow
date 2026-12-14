@@ -307,23 +307,25 @@ requests (one generated token), medians over repeats:
 
 | shared prefix | no cache | vLLM local | kvflow host | kvflow host+SSD |
 | --- | --- | --- | --- | --- |
-| 256 tokens | 36.8 ms | 13.7 ms (2.69×) | 17.9 ms (2.05×) | – |
-| 512 tokens | 51.8 ms | 14.0 ms (3.70×) | 21.2 ms (2.44×) | 35.1 ms (1.48×) |
-| 1024 tokens | 121.7 ms | 14.6 ms (8.32×) | 31.8 ms (3.83×) | – |
+| 256 tokens | 35.0 ms | 15.0 ms (2.33×) | 17.6 ms (1.99×) | – |
+| 512 tokens | 53.8 ms | 14.4 ms (3.74×) | 19.5 ms (2.77×) | 34.9 ms (1.54×) |
+| 1024 tokens | 120.7 ms | 15.4 ms (7.84×) | 24.7 ms (4.89×) | – |
 
 The C++ lookup costs ~7 µs; a loopback `/api/lookup` call costs ~0.15 ms, so
 the cross-process scheduler lookup is not the bottleneck. The cost is moving
-KV bytes: restoring 36 MiB (four pages) takes ~3.3 ms (~11 GiB/s), and
-publishing the same four pages costs another ~1.5 ms. Restore time grows
+KV bytes: restoring 36 MiB (four pages) takes ~3.5 ms (~11 GiB/s).
+Publishing is no longer repeated per request (see below). Restore time grows
 linearly with the prefix (1.5 / 3.7 / 7.2 ms for 2 / 4 / 8 pages) while
 vLLM's local prefix cache stays flat at ~14 ms, because it only re-references
 blocks it already owns.
 
 Three findings that point at extensions rather than tuning:
 
-* **Every request re-publishes its already-cached prefix** (`store_pages=4`
-  per request, 36 MiB gathered each time). A scheduler-side "skip known save"
-  would remove ~1.5 ms per request here, and far more with a GPU copy.
+* **Re-publishing the cached prefix was pure waste.** A scheduler-side save
+  cursor (`skip_pages`, analogous to LMCache's `skip_leading_tokens`) now lets
+  the worker publish only `[hit_pages, computed_pages)`: warm requests report
+  `store_pages=0` instead of 4, the 1024-token case drops from 31.8 to 24.7 ms
+  and the layered case from 19.3 to 15.4 ms.
 * **A small fast tier caps the cache depth.** With 32 MiB host + 256 MiB SSD,
   only 3 of 4 pages are ever admitted: `Reserve` requires room in *every*
   enabled tier and protects the parent page, so each request reports

@@ -295,27 +295,28 @@ prefix cache。每请求 warm p50（20 个请求，多次运行取中位数）�
 
 | 共享 prefix | 无缓存 | vLLM 本地 | kvflow host | kvflow host+SSD |
 | --- | --- | --- | --- | --- |
-| 256 tokens | 36.8 ms | 13.7 ms (2.69×) | 17.9 ms (2.05×) | – |
-| 512 tokens | 51.8 ms | 14.0 ms (3.70×) | 21.2 ms (2.44×) | 35.1 ms (1.48×) |
-| 1024 tokens | 121.7 ms | 14.6 ms (8.32×) | 31.8 ms (3.83×) | – |
+| 256 tokens | 35.0 ms | 15.0 ms (2.33×) | 17.6 ms (1.99×) | – |
+| 512 tokens | 53.8 ms | 14.4 ms (3.74×) | 19.5 ms (2.77×) | 34.9 ms (1.54×) |
+| 1024 tokens | 120.7 ms | 15.4 ms (7.84×) | 24.7 ms (4.89×) | – |
 
 C++ lookup 约 7 µs，loopback `/api/lookup` 约 0.15 ms，因此跨进程的
-scheduler 查询不是瓶颈。瓶颈是搬 KV 字节：恢复 36 MiB（4 pages）约 3.3 ms
-（~11 GiB/s），发布同样 4 pages 还要约 1.5 ms。恢复耗时随 prefix 线性增长
+scheduler 查询不是瓶颈。瓶颈是搬 KV 字节：恢复 36 MiB（4 pages）约 3.5 ms
+（~11 GiB/s）；发布已不再按请求重复执行（见下）。恢复耗时随 prefix 线性增长
 （2/4/8 pages 分别 1.5/3.7/7.2 ms），而 vLLM 本地 prefix cache 基本恒定在
 ~14 ms —— 它只是重新引用自己已有的 block。
 
 三个发现指向的是扩展方向而非调参：
 
-* **每个请求都会重新发布已缓存的 prefix**（每请求 `store_pages=4`、
-  搬运 36 MiB）。在 scheduler 侧增加"跳过已知 save"可省掉这里每请求约
-  1.5 ms，GPU 拷贝时代价会大得多。
+* **重复发布已缓存 prefix 曾全是无效搬运**。现在 scheduler 侧下发 save
+  游标（`skip_pages`，对标 LMCache 的 `skip_leading_tokens`），worker 只发布
+  `[hit_pages, computed_pages)`：热请求 `store_pages` 从 4 降到 0，
+  1024-token 场景从 31.8 降到 24.7 ms，分层场景从 19.3 降到 15.4 ms。
 * **小的快 tier 会限制缓存深度**：32 MiB host + 256 MiB SSD 时始终只能
   接纳 4 个 page 中的 3 个 —— `Reserve` 要求每个启用的 tier 都有空间，
   且保护父 page，于是每请求 `rejected_no_room=1`，最后 128 tokens 每次都要
   重算。需要"仅慢速 tier 准入"或"覆盖写旁路"才能真正做分层。
 * **分层叠加有效**：清空 vLLM 本地 prefix cache 后的第一个请求，无 kvflow
-  为 51.8 ms，有 kvflow 为 27.9 ms（恢复 4 个 page）；稳态本地命中仍约
+  为 51.7 ms，有 kvflow 为 28.1 ms（恢复 4 个 page）；稳态本地命中仍约
   14 ms。外部 tier 的价值是本地缓存的溢出层，而不是替代品。
 
 内存按设计受控：`VLLM_CPU_KVCACHE_SPACE=2` GiB、kvflow host arena ≤256 MiB、

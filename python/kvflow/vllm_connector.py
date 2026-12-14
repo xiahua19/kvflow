@@ -95,6 +95,10 @@ class _StoreSpec:
     tokens: list[int]
     block_ids: list[int]
     max_pages: int
+    # Pages [0, skip_pages) are already in kvflow (the lookup just hit them),
+    # so publishing them again would only gather bytes nobody needs. Mirrors
+    # LMCache's SaveSpec.skip_leading_tokens monotonic cursor.
+    skip_pages: int = 0
 
 
 @dataclass
@@ -159,11 +163,13 @@ class KvflowConnector(KVConnectorBase_V1):
         self._load_specs: dict[str, _LoadSpec] = {}
         self._skip_pages: dict[str, int] = {}
         self._hit_tiers: dict[str, list[str]] = {}
+        self._hit_pages: dict[str, int] = {}
 
         # Worker-side state.
         self._adapter: VllmAdapter | None = None
         self._published: dict[str, int] = {}
         self._load_errors: set[int] = set()
+        self._restore_failed: set[str] = set()
 
     def _get(self, key: str, default: Any) -> Any:
         return self._extra.get("kvflow_" + key, default)
@@ -241,9 +247,15 @@ class KvflowConnector(KVConnectorBase_V1):
         matched = min(result.matched_tokens, len(tokens))
         matched -= matched % self._chunk
         new = max(0, matched - num_computed_tokens)
+        rid = request.request_id
+        # Record what kvflow itself already holds, even when vLLM's local
+        # prefix cache hit more tokens than that (new == 0): re-publishing
+        # those pages is pure memcpy. The worker combines this with its own
+        # per-request cursor, so a store never goes backwards.
+        self._hit_pages[rid] = matched // self._chunk
+        self._hit_tiers[rid] = result.tiers()
         if new:
-            self._skip_pages[request.request_id] = num_computed_tokens // self._chunk
-            self._hit_tiers[request.request_id] = result.tiers()
+            self._skip_pages[rid] = num_computed_tokens // self._chunk
         return new, False  # synchronous load
 
     def get_external_cache_hit_sources(
@@ -298,9 +310,10 @@ class KvflowConnector(KVConnectorBase_V1):
                         len(block_ids) * self._chunk)
                 pages = n // self._chunk
                 if pages:
+                    skip = min(self._hit_pages.get(rid, 0), pages)
                     meta.stores.append(
                         _StoreSpec(rid, tokens[:pages * self._chunk],
-                                   list(block_ids), pages))
+                                   list(block_ids), pages, skip))
 
         for rid in meta.finished:
             self._requests.pop(rid, None)
@@ -308,6 +321,7 @@ class KvflowConnector(KVConnectorBase_V1):
             self._load_specs.pop(rid, None)
             self._skip_pages.pop(rid, None)
             self._hit_tiers.pop(rid, None)
+            self._hit_pages.pop(rid, None)
         return meta
 
     def request_finished(
@@ -388,6 +402,7 @@ class KvflowConnector(KVConnectorBase_V1):
     def bind_connector_metadata(self, connector_metadata: KVConnectorMetadata) -> None:
         super().bind_connector_metadata(connector_metadata)
         self._load_errors.clear()
+        self._restore_failed.clear()
 
     def start_load_kv(self, forward_context: Any, **kwargs: Any) -> None:
         if not self.has_connector_metadata():
@@ -401,6 +416,9 @@ class KvflowConnector(KVConnectorBase_V1):
             except (KvflowError, ValueError) as e:
                 logger.warning("kvflow restore failed for %s: %s", spec.req_id, e)
                 self._load_errors.update(spec.block_ids[spec.skip_pages:spec.matched_pages])
+                # The hit pages may have lost a race with eviction; publish
+                # them again instead of trusting the scheduler's cursor.
+                self._restore_failed.add(spec.req_id)
 
     def wait_for_layer_load(self, layer_name: str) -> None:
         return
@@ -417,8 +435,11 @@ class KvflowConnector(KVConnectorBase_V1):
         if not isinstance(meta, KvflowConnectorMetadata) or self._adapter is None:
             return
         for spec in meta.stores:
-            skip = self._published.get(spec.req_id, 0)
+            skip = (0 if spec.req_id in self._restore_failed else
+                    max(self._published.get(spec.req_id, 0), spec.skip_pages))
             if skip >= spec.max_pages:
+                self._published[spec.req_id] = max(
+                    self._published.get(spec.req_id, 0), skip)
                 continue
             try:
                 self._adapter.publish(spec.tokens, spec.block_ids, skip)
