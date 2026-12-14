@@ -12,6 +12,13 @@ are both block-addressed, so both map straight onto a kvflow page:
       K and V interleaved per block, so one pointer per layer and a block is
       already a kvflow page (``kv_split = 0``).
 
+vLLM 0.33+ replaced those shapes with one ``(num_blocks, num_kv_heads,
+block_size, 2 * head_size)`` view per layer (the ``LBHNC`` layout's 4D
+per-layer view). K and V share the last dimension and a block is one
+contiguous run of bytes, so it is the ``block-compact`` case here: one
+pointer per layer, ``kv_split = 0``. The adapter checks the strides rather
+than assuming them, because vLLM can pad or permute physical layouts.
+
 A layer may also arrive as a ``(k_tensor, v_tensor)`` pair; that is the same
 as the first case with the planes in separate tensors.
 
@@ -27,7 +34,8 @@ from __future__ import annotations
 
 from typing import List, Sequence
 
-from .adapter_base import BaseAdapter, tensor_itemsize, tensor_ptr, tensor_shape
+from .adapter_base import (BaseAdapter, tensor_itemsize, tensor_ptr, tensor_shape,
+                           tensor_strides)
 from .engine import Engine, Layout, PagedView
 
 
@@ -65,6 +73,8 @@ class VllmAdapter(BaseAdapter):
             kv_split = True
         else:
             for t in self.kv_caches:
+                if self.plane_layout == "block-compact":
+                    self._check_block_compact(t, num_blocks, block_size, num_kv_heads, head_size)
                 ptrs.append(tensor_ptr(t))
             kv_split = False
 
@@ -79,6 +89,9 @@ class VllmAdapter(BaseAdapter):
         if isinstance(first, (tuple, list)):
             return "split-planes"
         shape = tensor_shape(first)
+        if len(shape) == 4 and shape[0] == self.num_blocks:
+            # vLLM 0.33+ LBHNC: (blocks, heads, block_size, 2 * head_size).
+            return "block-compact"
         if len(shape) < 5:
             raise ValueError("unexpected kv cache shape %r" % (shape,))
         if shape[0] == 2 and shape[1] == self.num_blocks:
@@ -87,7 +100,23 @@ class VllmAdapter(BaseAdapter):
             return "fused"
         raise ValueError(
             "cannot tell whether %r is (2, num_blocks, ...) or (num_blocks, 2, ...); "
-            "pass layout='split-planes' or layout='fused'" % (shape,))
+            "pass layout='split-planes', 'fused' or 'block-compact'" % (shape,))
+
+    @staticmethod
+    def _check_block_compact(t, num_blocks: int, block_size: int,
+                             num_kv_heads: int, head_size: int) -> None:
+        """A block must be one contiguous run of bytes at block * block_bytes."""
+        shape = tensor_shape(t)
+        want = (num_blocks, num_kv_heads, block_size, 2 * head_size)
+        if shape != want:
+            raise ValueError("block-compact layer has shape %r, expected %r" % (shape, want))
+        strides = tensor_strides(t)
+        expect = (shape[1] * shape[2] * shape[3], shape[2] * shape[3], shape[3], 1)
+        if strides and tuple(strides) != expect:
+            raise ValueError(
+                "block-compact layer has strides %r, expected contiguous %r; "
+                "kvflow needs one memcpy per block, so padded or permuted "
+                "physical layouts are not supported" % (strides, expect))
 
     def describe(self) -> dict:
         d = super().describe()

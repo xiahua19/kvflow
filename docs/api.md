@@ -17,6 +17,7 @@ The engine can serve a dashboard from a background thread.
 | GET | `/api/trace` | `since=<seq>`, `limit=<n>` (default 200, max 5000) | trace object (§3) |
 | GET | `/api/tree` | `max_nodes=<n>` (default 512, max 5000) | prefix-tree object (§4) |
 | GET | `/api/snapshot` | – | `{"schema":1,"metrics":…,"trace":…,"tree":…}` |
+| GET | `/api/lookup` | `tokens=<comma-separated uint32>` (max 65536) | `{"schema":1,"matched_pages":…,"matched_tokens":…,"total_pages":…,"has_tail":…,"tier_mask":…,"ns_lo":…,"ns_hi":…,"chunk_tokens":…,"page_bytes":…}` |
 
 Every response is `application/json; charset=utf-8` with
 `Access-Control-Allow-Origin: *` (so a page opened from `file://` can poll a
@@ -267,6 +268,15 @@ int  kvc_store_paged(kvc_engine_t* e, const kvc_paged_view_t* view,
 int64_t kvc_submit_load_paged(kvc_engine_t* e, const kvc_paged_view_t* view,
                               const uint32_t* tokens, size_t n_tokens,
                               const int64_t* slot_mapping);  /* handle or <0 */
+/* Restore only pages [skip_pages, matched_pages). The key chain still starts
+   at token 0 and slot_mapping still covers the whole prompt; only the tail is
+   written back. Needed when the serving engine already has a local prefix. */
+int  kvc_load_paged_ex(kvc_engine_t* e, const kvc_paged_view_t* view,
+                       const uint32_t* tokens, size_t n_tokens,
+                       const int64_t* slot_mapping, uint32_t skip_pages);
+int64_t kvc_submit_load_paged_ex(kvc_engine_t* e, const kvc_paged_view_t* view,
+                                 const uint32_t* tokens, size_t n_tokens,
+                                 const int64_t* slot_mapping, uint32_t skip_pages);
 int  kvc_wait(kvc_engine_t* e, int64_t handle);            /* 0 = success */
 
 /* Contiguous pages (mock engines, HF-style caches): page_data is one page. */
@@ -373,9 +383,18 @@ prefill(prompt_tokens[hit.matched_tokens:], blocks)
 adapter.publish(prompt_tokens, blocks, skip_pages=hit.matched_pages)
 ```
 
+`restore` and `submit_restore` also take `skip_pages`: the leading pages the
+backend already has locally. The key chain is still derived from token 0, but
+those blocks are left untouched, so a load never writes into a shared,
+copy-on-write prefix-caching block.
+
 `VllmAdapter` classifies a layer tensor as `(2, num_blocks, …)` (split K/V
 planes, `kv_split = 1`) or `(num_blocks, 2, …)` (fused, `kv_split = 0`), and
-accepts a `(k_tensor, v_tensor)` pair per layer. `SglangAdapter` takes the
+accepts a `(k_tensor, v_tensor)` pair per layer. A 4D
+`(num_blocks, num_kv_heads, block_size, 2 * head_size)` view — vLLM 0.33's
+`LBHNC` per-layer layout — is `block-compact`: one pointer per layer with
+`kv_split = 0`. Its strides are checked, since the C++ core copies one block
+per `memcpy` and cannot gather a padded or permuted block. `SglangAdapter` takes the
 separate K and V buffers of a `TokenToKVPool`. Both build the slot mapping the
 engine expects — `block * block_tokens + offset` — from the backend's own block
 table, and both refuse a block table that is too short

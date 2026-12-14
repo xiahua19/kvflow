@@ -53,10 +53,94 @@ Tests:
 
 ```sh
 make tests          # C++ unit + property tests
-make python-tests   # 64 tests through the ctypes layer and both adapters
+make python-tests   # 70 tests through the ctypes layer and both adapters
 make bench          # CPU data-plane comparison against nano-lmcache's core cache
 make web-tests      # the dashboard's own headless tests + a live-payload pass
+make vllm-e2e       # real vLLM (CPU) with and without the connector
+make vllm-bench     # prefix-KV performance, 4+2 modes, memory-guarded
 ```
+
+## vLLM integration
+
+`python/kvflow/vllm_connector.py` is a `KVConnectorBase_V1` for vLLM V1. Load
+it without patching vLLM, through `kv_connector_module_path`:
+
+```python
+from vllm import LLM
+from vllm.config import KVTransferConfig
+
+llm = LLM(model="facebook/opt-125m", kv_transfer_config=KVTransferConfig(
+    kv_connector="KvflowConnector", kv_role="kv_both",
+    kv_connector_module_path="kvflow.vllm_connector",
+    kv_connector_extra_config={
+        "kvflow_host_bytes": 8 << 30,
+        "kvflow_ssd_bytes": 200 << 30,
+        "kvflow_ssd_dir": "/var/kvflow/opt-125m",
+        "kvflow_namespace": "opt-125m",
+    },
+))
+```
+
+Any `kvflow_<Config field>` key (`host_bytes`, `ssd_dir`, `eviction_policy`,
+`simulate`, …) configures the C++ engine; `kvflow_http_port`,
+`kvflow_port_file`, `kvflow_lookup_timeout`, `kvflow_max_lookup_tokens` and
+`kvflow_disable_store` configure the connector itself. `chunk_tokens` must
+equal vLLM's `block_size` (the default does that), and the connector forces the
+`LBHNC` KV cache layout so one page is one contiguous block per layer.
+
+vLLM runs its scheduler and its worker in different processes. kvflow's engine
+is an in-process C++ object, so the connector splits along that line: the
+worker owns the engine and its paged tensors, while the scheduler asks that
+same engine for the longest cached prefix over `GET /api/lookup` on loopback
+(the port is published in `kvflow_port_file`, `/tmp` by default). This keeps a
+single page directory and tier set for both roles; a failed lookup is a miss,
+never a wrong answer. Restore happens in `start_load_kv` before the forward and
+publish in `wait_for_save` after it, both through `VllmAdapter`.
+
+Verified on the CPU-only vLLM 0.33 in `/mnt/data/aiinfra/project/vllm` with
+`opt-125m`, `block_size=128`:
+
+```sh
+make vllm-e2e VLLM_PYTHON=/path/to/a/python/with/torch/and/vllm
+```
+
+Three prompts sharing a 384-token prefix produce identical greedy token ids
+with and without the connector; kvflow reports `store_pages=9`,
+`load_pages=6`, `matched_tokens=768`. Both `uni` and `mp` executors, and a
+partial local-prefix hit (which uses `skip_pages` on restore), were also run.
+The protocol itself is covered by `python/tests/test_vllm_connector.py` (6
+tests, skipped when torch/vLLM are absent).
+
+**Capability gaps before this is production-ready on GPUs:**
+
+* **GPU path is untested.** `device=1` needs a `-DKVFLOW_WITH_CUDA` build; only
+  CPU tensors (`cudaMemcpy`→`memcpy`) were exercised. kvflow's CUDA path uses
+  synchronous `cudaMemcpy` on the caller's stream, not an async/layerwise
+  pipeline, so loads and stores block the forward pass. There is no CUDA graph
+  capture support for the transfer hooks.
+* **No layerwise pipelining or async loads.** `save_kv_layer` /
+  `wait_for_layer_load` are no-ops, `load_kv_async` is always False, and the
+  scheduler does one blocking HTTP lookup per request. No overlap of KV
+  transfer with compute, no `MultiConnector`-style fan-out.
+* **Single KV cache group / no HMA.** Hybrid-memory-allocator models, Mamba/SSM
+  groups, sliding-window groups, MLA, quantized or padded KV layouts,
+  asymmetric K/V head sizes and `num_head_slots` packing are refused at
+  registration. Multimodal inputs and LoRA requests are skipped because keys
+  are token ids only.
+* **One engine per worker process.** TP/PP ranks each get their own directory
+  and keys are not namespaced by rank or TP size, so a shared SSD directory
+  between differently-sharded engines is unsafe. There is no cross-engine
+  (P/D, remote) cache service, unlike LMCache's MP server.
+* **No KV events, stats or `reset_cache()`** on the vLLM side, so external
+  hits do not feed vLLM's prefix-cache event stream; hit accounting uses
+  `HOST`/`DISK` from the lookup's `tier_mask`.
+* **HTTP lookup is capped** at `kvflow_max_lookup_tokens` (4096) tokens to stay
+  under the dashboard server's 64 KiB request-line limit; longer prompts get
+  shorter matches. GET-only, IPv4 loopback, no authentication.
+* **Failure policy.** A dropped or refused store is just a future miss, but a
+  failed restore marks blocks in `get_block_ids_with_load_errors`; set
+  `"kv_load_failure_policy": "recompute"` in `KVTransferConfig` so vLLM
+  recomputes those tokens instead of failing the request.
 
 ## How it works
 
@@ -143,11 +227,18 @@ CUDA toolkit, no NVMe and no RDMA hardware.
   live without a replica, that every exported node's parent is live, and that no
   tier exceeds its cap. Half the seeds run a single-tier directory whose size
   equals the tier's, so every new page has to evict and take the freed slot.
-* **Python suite** — 64 tests: ctypes round trips, status mapping, the paged
+* **Python suite** — 70 tests: ctypes round trips, status mapping, the paged
   load/store path, eviction and prefix safety through the real engine, restart
-  recovery, the layout-fingerprint guard, HTTP routes, key-derivation
-  cross-validation against C++, and all three backend layouts under eviction
-  pressure.
+  recovery, the layout-fingerprint guard, HTTP routes (including `/api/lookup`),
+  key-derivation cross-validation against C++, all three backend layouts under
+  eviction pressure, and vLLM 0.33's block-compact layout with skipped
+  restores. Plus 6 connector-protocol tests against real torch tensors and
+  vLLM's `KVConnectorBase_V1` when the vLLM environment is available.
+* **vLLM end to end** — `opt-125m` on the CPU backend, three prompts sharing a
+  384-token prefix: 6 pages restored, 768 matched tokens, and greedy tokens
+  identical to a run without the connector (`make vllm-e2e`). Both the `uni`
+  and `mp` executors were exercised; a partial local-prefix hit exercised
+  `skip_pages`. This is a CPU-only path; see "vLLM integration" for the gaps.
 * **Dashboard** — 1830 assertions from the page's own headless tests, plus 712
   assertions that push payloads dumped from a live engine through the page's
   normalisers (`make web-tests`).
@@ -205,6 +296,50 @@ not. And the adapter column includes ctypes marshalling, which is still the
 largest single cost on that path (the C++ match underneath it is ~5 µs).
 
 Nothing here says anything about GPU, NVMe or RDMA throughput.
+
+### Inference-side benchmark (`make vllm-bench`)
+
+Real vLLM 0.33 on CPU with `opt-125m`, `block_size=128`, `dtype=float32`, a
+shared prompt prefix and one generated token. Four modes: no cache, vLLM's own
+prefix cache, kvflow host tier, and kvflow host+SSD tiers; plus two modes that
+clear vLLM's local prefix cache halfway through. Warm p50 per request, 20
+requests (one generated token), medians over repeats:
+
+| shared prefix | no cache | vLLM local | kvflow host | kvflow host+SSD |
+| --- | --- | --- | --- | --- |
+| 256 tokens | 36.8 ms | 13.7 ms (2.69×) | 17.9 ms (2.05×) | – |
+| 512 tokens | 51.8 ms | 14.0 ms (3.70×) | 21.2 ms (2.44×) | 35.1 ms (1.48×) |
+| 1024 tokens | 121.7 ms | 14.6 ms (8.32×) | 31.8 ms (3.83×) | – |
+
+The C++ lookup costs ~7 µs; a loopback `/api/lookup` call costs ~0.15 ms, so
+the cross-process scheduler lookup is not the bottleneck. The cost is moving
+KV bytes: restoring 36 MiB (four pages) takes ~3.3 ms (~11 GiB/s), and
+publishing the same four pages costs another ~1.5 ms. Restore time grows
+linearly with the prefix (1.5 / 3.7 / 7.2 ms for 2 / 4 / 8 pages) while
+vLLM's local prefix cache stays flat at ~14 ms, because it only re-references
+blocks it already owns.
+
+Three findings that point at extensions rather than tuning:
+
+* **Every request re-publishes its already-cached prefix** (`store_pages=4`
+  per request, 36 MiB gathered each time). A scheduler-side "skip known save"
+  would remove ~1.5 ms per request here, and far more with a GPU copy.
+* **A small fast tier caps the cache depth.** With 32 MiB host + 256 MiB SSD,
+  only 3 of 4 pages are ever admitted: `Reserve` requires room in *every*
+  enabled tier and protects the parent page, so each request reports
+  `rejected_no_room=1` and the last 128 tokens are always prefilled. A
+  slow-tier-only admission path (or bypass-on-overwrite) is needed for real
+  tiering.
+* **Layering works.** When vLLM's local prefix cache is cleared, the next
+  request takes 51.8 ms without kvflow and 27.9 ms with it (kvflow restores
+  the four pages); steady-state local hits stay at ~14 ms. The external tier
+  is valuable as an overspill tier, not as a replacement for the local cache.
+
+Memory is bounded by design: `VLLM_CPU_KVCACHE_SPACE=2` GiB, a ≤256 MiB
+kvflow host arena, the SSD tier on ext4 (`build/bench-ssd`, not tmpfs), one
+engine per mode, and a sampler that aborts below 8 GiB MemAvailable. Peak
+process-tree RSS was 4.8–5.1 GiB and the lowest MemAvailable observed across
+all runs was 29.2 GiB on a 61 GiB host.
 
 ## Behaviour worth knowing
 

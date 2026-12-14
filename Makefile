@@ -1,6 +1,6 @@
 CXX ?= g++
 CXXFLAGS ?= -O2 -g
-CXXFLAGS += -std=c++20 -Wall -Wextra -Wno-unused-parameter -pthread -Iinclude
+CXXFLAGS += -std=c++20 -Wall -Wextra -Wno-unused-parameter -pthread -Iinclude -MMD -MP
 LDFLAGS += -pthread
 LDLIBS += -lrt
 
@@ -15,7 +15,14 @@ PIC_OBJ := $(patsubst src/%.cpp,$(BUILD)/pic/%.o,$(CORE_SRC))
 TEST_SRC := $(wildcard tests/*.cpp)
 TEST_OBJ := $(patsubst tests/%.cpp,$(BUILD)/test/%.o,$(TEST_SRC))
 
-.PHONY: all lib tests demo python-tests web-tests bench clean
+# A header change must rebuild every translation unit that includes it: the
+# C++ ABI uses default arguments, which are baked into the caller's symbol.
+ALL_OBJ := $(CORE_OBJ) $(PIC_OBJ) $(TEST_OBJ) $(BUILD)/tool/demo.o
+-include $(ALL_OBJ:.o=.d)
+
+VLLM_PYTHON ?= python3
+
+.PHONY: all lib tests demo python-tests vllm-e2e vllm-bench web-tests bench clean
 
 all: lib
 
@@ -61,6 +68,28 @@ $(BUILD)/tool/demo.o: tools/demo.cpp
 # needs nothing but python3 and build/libkvflow.so.
 python-tests: $(SHLIB)
 	PYTHONPATH=python python3 -m unittest discover -s python/tests
+
+# Real vLLM on CPU: the same prompts with and without the connector must
+# produce identical tokens, and kvflow must report restored pages. Needs a
+# python with torch + vllm (VLLM_PYTHON) and the opt-125m weights cached.
+vllm-e2e: $(SHLIB)
+	PYTHONPATH=python $(VLLM_PYTHON) python/tests/e2e_vllm_cpu.py \
+	    --out $(BUILD)/vllm-e2e/kvflow.json
+	PYTHONPATH=python $(VLLM_PYTHON) python/tests/e2e_vllm_cpu.py \
+	    --baseline --out $(BUILD)/vllm-e2e/baseline.json
+	$(VLLM_PYTHON) python/tests/e2e_vllm_cpu.py \
+	    --compare $(BUILD)/vllm-e2e/kvflow.json $(BUILD)/vllm-e2e/baseline.json
+
+# Prefix-KV benchmark on CPU vLLM. One engine per mode, VLLM_CPU_KVCACHE_SPACE=2
+# GiB and a process-tree RSS/MemAvailable guard keep the memory bounded; the
+# SSD tier uses build/bench-ssd on the ext4 volume, not /tmp (tmpfs).
+vllm-bench: $(SHLIB)
+	@mkdir -p $(BUILD)/vllm-bench
+	@for m in none local kvflow-host kvflow-tiered local-reset kvflow-local; do \
+	   PYTHONPATH=python $(VLLM_PYTHON) bench/bench_vllm_cpu.py --mode $$m \
+	       --out $(BUILD)/vllm-bench/$$m.json || exit 1; \
+	 done
+	$(VLLM_PYTHON) bench/bench_vllm_cpu.py --report $(BUILD)/vllm-bench/*.json
 
 # The dashboard's own headless tests, plus a pass over payloads dumped from a
 # live engine (web/test/dump_live.py writes them). The dump directory is

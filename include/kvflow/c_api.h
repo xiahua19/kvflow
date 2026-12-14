@@ -107,6 +107,13 @@ int kvc_store_paged(kvc_engine_t* e, const kvc_paged_view_t* view, const uint32_
 int64_t kvc_submit_load_paged(kvc_engine_t* e, const kvc_paged_view_t* view,
                               const uint32_t* tokens, size_t n_tokens,
                               const int64_t* slot_mapping);
+/* Restore only pages [skip_pages, matched_pages). The token chain still starts
+ * at token 0, and slot_mapping still covers the whole prompt. */
+int kvc_load_paged_ex(kvc_engine_t* e, const kvc_paged_view_t* view, const uint32_t* tokens,
+                      size_t n_tokens, const int64_t* slot_mapping, uint32_t skip_pages);
+int64_t kvc_submit_load_paged_ex(kvc_engine_t* e, const kvc_paged_view_t* view,
+                                 const uint32_t* tokens, size_t n_tokens,
+                                 const int64_t* slot_mapping, uint32_t skip_pages);
 int kvc_wait(kvc_engine_t* e, int64_t handle);
 
 int kvc_put_page(kvc_engine_t* e, const uint32_t* tokens, size_t n_tokens, uint32_t page_index,

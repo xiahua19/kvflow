@@ -81,6 +81,37 @@ uint64_t QueryU64(const std::string& query, const char* key, uint64_t fallback) 
   return fallback;
 }
 
+// Token ids for /api/lookup arrive as "tokens=1,2,3" in the query string.
+std::vector<uint32_t> QueryTokens(const std::string& query, size_t max_tokens) {
+  std::vector<uint32_t> out;
+  size_t pos = 0;
+  while (pos < query.size()) {
+    size_t amp = query.find('&', pos);
+    if (amp == std::string::npos) amp = query.size();
+    std::string pair = query.substr(pos, amp - pos);
+    size_t eq = pair.find('=');
+    if (eq != std::string::npos && pair.compare(0, eq, "tokens") == 0) {
+      size_t i = eq + 1;
+      while (i < pair.size() && out.size() < max_tokens) {
+        uint64_t v = 0;
+        bool any = false;
+        while (i < pair.size() && pair[i] >= '0' && pair[i] <= '9') {
+          v = v * 10 + static_cast<uint64_t>(pair[i] - '0');
+          if (v > UINT32_MAX) break;
+          ++i;
+          any = true;
+        }
+        if (any && v <= UINT32_MAX) out.push_back(static_cast<uint32_t>(v));
+        if (i < pair.size() && pair[i] == ',') ++i;
+        else break;
+      }
+      return out;
+    }
+    pos = amp + 1;
+  }
+  return out;
+}
+
 std::string SanitizeForPath(const std::string& s) {
   std::string out;
   for (char c : s) {
@@ -668,18 +699,24 @@ LookupResult KvFlow::Lookup(std::span<const uint32_t> tokens, std::string_view r
 
 Status KvFlow::BeginLoad(const PagedView& view, std::span<const uint32_t> tokens,
                          const int64_t* slot_mapping, std::string_view req,
-                         std::shared_ptr<LoadTask>* out) {
+                         uint32_t skip_pages, std::shared_ptr<LoadTask>* out) {
   if (!layout_set_ || dir_ == nullptr) return Status::State("the layout is not set");
   Status st = view.ValidateAgainst(layout_);
   if (!st.ok()) return st;
 
   KeyChain chain = DeriveChain(tokens, cfg_.chunk_tokens, ns_hash_);
+  if (skip_pages > chain.complete_pages) {
+    return Status::Layout("skip_pages is beyond the complete pages");
+  }
   std::vector<Key128> keys;
   keys.reserve(chain.complete_pages);
   for (size_t i = 0; i < chain.complete_pages; ++i) {
     PageRef ref;
     if (!dir_->Find(chain.keys[i], &ref)) break;
-    keys.push_back(chain.keys[i]);
+    // Earlier pages may already live in the caller's own cache. Matching still
+    // walks from the root so the chain stays intact, but only the tail is
+    // pinned and written back.
+    if (i >= skip_pages) keys.push_back(chain.keys[i]);
   }
 
   auto task = std::make_shared<LoadTask>();
@@ -693,7 +730,7 @@ Status KvFlow::BeginLoad(const PagedView& view, std::span<const uint32_t> tokens
 
   if (task->matched_pages > 0) {
     task->blocks.resize(task->matched_pages);
-    st = PageBlocksFromSlots(view, slot_mapping,
+    st = PageBlocksFromSlots(view, slot_mapping + static_cast<size_t>(skip_pages) * cfg_.chunk_tokens,
                              static_cast<size_t>(task->matched_pages) * cfg_.chunk_tokens,
                              cfg_.chunk_tokens, task->matched_pages, task->blocks.data());
     if (!st.ok()) {
@@ -852,9 +889,10 @@ void KvFlow::FinishLoad(const std::shared_ptr<LoadTask>& task) {
 }
 
 int64_t KvFlow::SubmitLoadPaged(const PagedView& view, std::span<const uint32_t> tokens,
-                                const int64_t* slot_mapping, std::string_view req) {
+                                const int64_t* slot_mapping, std::string_view req,
+                                uint32_t skip_pages) {
   std::shared_ptr<LoadTask> task;
-  Status st = BeginLoad(view, tokens, slot_mapping, req, &task);
+  Status st = BeginLoad(view, tokens, slot_mapping, req, skip_pages, &task);
   if (!st.ok()) {
     SetLastError(st.msg);
     return -1;
@@ -882,9 +920,10 @@ Status KvFlow::Wait(int64_t handle) {
 }
 
 Status KvFlow::LoadPaged(const PagedView& view, std::span<const uint32_t> tokens,
-                         const int64_t* slot_mapping, std::string_view req) {
+                         const int64_t* slot_mapping, std::string_view req,
+                         uint32_t skip_pages) {
   std::shared_ptr<LoadTask> task;
-  Status st = BeginLoad(view, tokens, slot_mapping, req, &task);
+  Status st = BeginLoad(view, tokens, slot_mapping, req, skip_pages, &task);
   if (!st.ok()) return st;
   {
     std::unique_lock<std::mutex> lock(task->mu);
@@ -1381,6 +1420,25 @@ Status KvFlow::StartHttp(const std::string& host, int port) {
     }
     if (path == "/api/snapshot") {
       *body = SnapshotJson();
+      return true;
+    }
+    if (path == "/api/lookup") {
+      // Lets a scheduler in another process ask the worker's engine for the
+      // longest reusable prefix without owning a second, divergent directory.
+      std::vector<uint32_t> tokens = QueryTokens(query, 65536);
+      LookupResult r = Lookup(tokens, "http");
+      std::ostringstream o;
+      // Identity lets a scheduler reject a stale port file that happens to
+      // point at a different engine (different namespace or KV geometry).
+      o << "{\"schema\":1,\"matched_pages\":" << r.matched_pages
+        << ",\"matched_tokens\":" << r.matched_tokens
+        << ",\"total_pages\":" << r.total_pages
+        << ",\"has_tail\":" << (r.has_tail ? 1 : 0)
+        << ",\"tier_mask\":" << r.tier_mask
+        << ",\"ns_lo\":" << ns_hash_.lo << ",\"ns_hi\":" << ns_hash_.hi
+        << ",\"chunk_tokens\":" << cfg_.chunk_tokens
+        << ",\"page_bytes\":" << layout_.page_bytes() << '}';
+      *body = o.str();
       return true;
     }
     if ((path == "/" || path == "/index.html") && !root.empty()) {

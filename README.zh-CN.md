@@ -53,10 +53,84 @@ PYTHONPATH=python python3 -m kvflow.cli --layout vllm-split --requests 200 \
 
 ```sh
 make tests          # C++ unit + property tests
-make python-tests   # 64 tests through the ctypes layer and both adapters
+make python-tests   # 70 tests through the ctypes layer and both adapters
 make bench          # CPU data-plane comparison against nano-lmcache's core cache
 make web-tests      # the dashboard's own headless tests + a live-payload pass
+make vllm-e2e       # 真实 vLLM（CPU）接入与基线对比
+make vllm-bench     # prefix-KV 性能对比，带内存保护
 ```
+
+## 接入 vLLM
+
+`python/kvflow/vllm_connector.py` 是 vLLM V1 的 `KVConnectorBase_V1` 实现，
+不需要改动 vLLM 源码，通过 `kv_connector_module_path` 外部注册：
+
+```python
+from vllm import LLM
+from vllm.config import KVTransferConfig
+
+llm = LLM(model="facebook/opt-125m", kv_transfer_config=KVTransferConfig(
+    kv_connector="KvflowConnector", kv_role="kv_both",
+    kv_connector_module_path="kvflow.vllm_connector",
+    kv_connector_extra_config={
+        "kvflow_host_bytes": 8 << 30,
+        "kvflow_ssd_bytes": 200 << 30,
+        "kvflow_ssd_dir": "/var/kvflow/opt-125m",
+        "kvflow_namespace": "opt-125m",
+    },
+))
+```
+
+`kvflow_<Config 字段名>` 的键（`host_bytes`、`ssd_dir`、`eviction_policy`、
+`simulate` 等）直接配置 C++ engine；`kvflow_http_port`、`kvflow_port_file`、
+`kvflow_lookup_timeout`、`kvflow_max_lookup_tokens`、`kvflow_disable_store`
+配置 connector 自身。`chunk_tokens` 必须等于 vLLM 的 `block_size`（默认已对齐），
+connector 会要求 `LBHNC` 布局，使一个 page 恰好是每层的连续一个 block。
+
+vLLM 的 scheduler 与 worker 通常分处不同进程，而 kvflow engine 是进程内 C++
+对象，因此 connector 按这个边界拆分：worker 持有唯一的 engine 和分页张量，
+scheduler 通过 loopback 上的 `GET /api/lookup` 向**同一个** engine 查询最长
+可复用 prefix（端口写入 `kvflow_port_file`，默认在 `/tmp`）。这样两个角色共享
+一份 page directory 与 tier 集合；查询失败只视为 miss，不会给出错误答案。
+`start_load_kv` 在 forward 前恢复，`wait_for_save` 在 forward 后发布，均经
+`VllmAdapter` 完成。
+
+已在 `/mnt/data/aiinfra/project/vllm` 的纯 CPU vLLM 0.33 + `opt-125m`
+（`block_size=128`）上验证：
+
+```sh
+make vllm-e2e VLLM_PYTHON=/path/to/a/python/with/torch/and/vllm
+```
+
+三条共享 384-token prefix 的 prompt，开/关 connector 的贪心生成 token 完全一致；
+kvflow 报告 `store_pages=9`、`load_pages=6`、`matched_tokens=768`。`uni` 与 `mp`
+两种 executor、以及本地 prefix 部分命中（走 `skip_pages` 恢复）也都跑通。
+协议本身由 `python/tests/test_vllm_connector.py` 覆盖（6 个测试，无 torch/vLLM
+时自动跳过）。
+
+**距离 GPU 生产可用还缺的能力：**
+
+* **GPU 路径未验证**：`device=1` 需要 `-DKVFLOW_WITH_CUDA` 构建，本次只跑了 CPU
+  张量。kvflow 的 CUDA 路径是在调用线程里同步 `cudaMemcpy`，没有异步/逐层流水，
+  也没有 CUDA graph 捕获支持，读写会阻塞 forward。
+* **没有逐层流水与异步加载**：`save_kv_layer` / `wait_for_layer_load` 是空实现，
+  `load_kv_async` 恒为 False，scheduler 每请求一次阻塞 HTTP 查询；KV 传输与计算
+  不重叠。
+* **只支持单个 KV cache group、不支持 HMA**：混合内存分配器模型、Mamba/SSM、
+  sliding window group、MLA、量化/带 padding 的 KV 布局、K/V head size 不等、
+  `num_head_slots` 打包等都会在注册时被拒绝；多模态与 LoRA 请求直接跳过
+  （key 只由 token id 推导）。
+* **每个 worker 进程一个 engine**：TP/PP 各 rank 目录独立，key 不带 rank/TP 信息，
+  不同分片配置共用 SSD 目录不安全；也没有类似 LMCache MP server 的跨实例
+  （P/D、远端）缓存服务。
+* **没有对接 vLLM 的 KV events、stats 与 `reset_cache()`**：外部命中用 lookup 的
+  `tier_mask` 归类为 `HOST`/`DISK`。
+* **HTTP 查询有上限**：默认 `kvflow_max_lookup_tokens=4096`，以适配 dashboard
+  server 64 KiB 请求行限制；更长 prompt 只能命中更短的 prefix。仅 GET、IPv4
+  loopback、无鉴权。
+* **失败策略**：发布失败只是未来的 miss；恢复失败会通过
+  `get_block_ids_with_load_errors` 上报，建议在 `KVTransferConfig` 里设置
+  `"kv_load_failure_policy": "recompute"`，让 vLLM 重算而不是直接失败。
 
 ## 工作原理
 
@@ -143,11 +217,17 @@ CUDA toolkit、没有 NVMe，也没有 RDMA 硬件。
   无副本的情况下存活、每个导出节点的父节点都存活、且没有 tier 超出其上限。
   一半的 seed 运行单层 directory，其大小等于该 tier 的大小，因此每个新 page
   都必须执行 eviction 并占用刚释放的 slot。
-* **Python suite** — 64 tests：ctypes 往返、status 映射、分页的
+* **Python suite** — 70 tests：ctypes 往返、status 映射、分页的
   load/store 路径、通过真实 engine 的 eviction 与 prefix safety、
-  重启恢复、layout-fingerprint guard、HTTP 路由、与 C++
-  交叉验证的 key 推导，以及 eviction 压力下的
-  全部三种 backend layout。
+  重启恢复、layout-fingerprint guard、HTTP 路由（含 `/api/lookup`）、与 C++
+  交叉验证的 key 推导、eviction 压力下全部三种 backend layout，
+  以及 vLLM 0.33 的 block-compact 布局与 skip restore。另有 6 个
+  针对真实 torch 张量与 vLLM `KVConnectorBase_V1` 的协议测试
+  （有 vLLM 环境时才运行）。
+* **vLLM 端到端** — CPU 后端 `opt-125m`，三条共享 384-token prefix 的
+  prompt：恢复 6 个 page、命中 768 tokens，贪心输出与不开 connector 时
+  逐 token 相同（`make vllm-e2e`）；`uni`/`mp` 两种 executor 与本地 prefix
+  部分命中场景均已验证。这只是 CPU 路径，GPU 缺口见「接入 vLLM」。
 * **Dashboard** — 来自页面自身 headless tests 的 1830 assertions，外加
   712 assertions，把从运行中的 engine 导出的 payload 送入页面的
   normalisers（`make web-tests`）。
@@ -205,6 +285,43 @@ LRU policy。两侧的 token 流都会做 checksum，运行会断言它们匹配
 单项开销（其底层的 C++ match 为 ~5 µs）。
 
 这里没有任何结论涉及 GPU、NVMe 或 RDMA 的吞吐量。
+
+### 推理侧基准（`make vllm-bench`）
+
+真实 vLLM 0.33 CPU 后端 + `opt-125m`，`block_size=128`、`dtype=float32`，
+共享 prompt prefix、只生成 1 个 token。四种模式：无缓存、vLLM 本地 prefix
+cache、kvflow host tier、kvflow host+SSD；另有两组在中途清空 vLLM 本地
+prefix cache。每请求 warm p50（20 个请求，多次运行取中位数）：
+
+| 共享 prefix | 无缓存 | vLLM 本地 | kvflow host | kvflow host+SSD |
+| --- | --- | --- | --- | --- |
+| 256 tokens | 36.8 ms | 13.7 ms (2.69×) | 17.9 ms (2.05×) | – |
+| 512 tokens | 51.8 ms | 14.0 ms (3.70×) | 21.2 ms (2.44×) | 35.1 ms (1.48×) |
+| 1024 tokens | 121.7 ms | 14.6 ms (8.32×) | 31.8 ms (3.83×) | – |
+
+C++ lookup 约 7 µs，loopback `/api/lookup` 约 0.15 ms，因此跨进程的
+scheduler 查询不是瓶颈。瓶颈是搬 KV 字节：恢复 36 MiB（4 pages）约 3.3 ms
+（~11 GiB/s），发布同样 4 pages 还要约 1.5 ms。恢复耗时随 prefix 线性增长
+（2/4/8 pages 分别 1.5/3.7/7.2 ms），而 vLLM 本地 prefix cache 基本恒定在
+~14 ms —— 它只是重新引用自己已有的 block。
+
+三个发现指向的是扩展方向而非调参：
+
+* **每个请求都会重新发布已缓存的 prefix**（每请求 `store_pages=4`、
+  搬运 36 MiB）。在 scheduler 侧增加"跳过已知 save"可省掉这里每请求约
+  1.5 ms，GPU 拷贝时代价会大得多。
+* **小的快 tier 会限制缓存深度**：32 MiB host + 256 MiB SSD 时始终只能
+  接纳 4 个 page 中的 3 个 —— `Reserve` 要求每个启用的 tier 都有空间，
+  且保护父 page，于是每请求 `rejected_no_room=1`，最后 128 tokens 每次都要
+  重算。需要"仅慢速 tier 准入"或"覆盖写旁路"才能真正做分层。
+* **分层叠加有效**：清空 vLLM 本地 prefix cache 后的第一个请求，无 kvflow
+  为 51.8 ms，有 kvflow 为 27.9 ms（恢复 4 个 page）；稳态本地命中仍约
+  14 ms。外部 tier 的价值是本地缓存的溢出层，而不是替代品。
+
+内存按设计受控：`VLLM_CPU_KVCACHE_SPACE=2` GiB、kvflow host arena ≤256 MiB、
+SSD tier 落在 ext4（`build/bench-ssd`，非 tmpfs）、每个模式单独起进程，
+并有采样器在 MemAvailable 低于 8 GiB 时中止。进程树峰值 RSS 4.8–5.1 GiB，
+61 GiB 机器上所有运行期间最低 MemAvailable 为 29.2 GiB。
 
 ## 值得了解的行为
 

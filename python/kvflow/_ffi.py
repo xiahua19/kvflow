@@ -170,6 +170,12 @@ def load(path: str | None = None) -> ctypes.CDLL:
     lib.kvc_submit_load_paged.argtypes = [
         c_void_p, POINTER(KvcPagedView), POINTER(c_uint32), c_size_t, POINTER(c_int64)]
     lib.kvc_submit_load_paged.restype = c_int64
+    lib.kvc_load_paged_ex.argtypes = [
+        c_void_p, POINTER(KvcPagedView), POINTER(c_uint32), c_size_t, POINTER(c_int64), c_uint32]
+    lib.kvc_load_paged_ex.restype = c_int
+    lib.kvc_submit_load_paged_ex.argtypes = [
+        c_void_p, POINTER(KvcPagedView), POINTER(c_uint32), c_size_t, POINTER(c_int64), c_uint32]
+    lib.kvc_submit_load_paged_ex.restype = c_int64
     lib.kvc_wait.argtypes = [c_void_p, c_int64]
     lib.kvc_wait.restype = c_int
 

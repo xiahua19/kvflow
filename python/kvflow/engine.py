@@ -315,19 +315,32 @@ class Engine:
         return _split_hex(buf.value.decode())
 
     # -- restore / publish ------------------------------------------------
-    def load_paged(self, view: PagedView, tokens, slot_mapping) -> None:
-        self._alive()
-        tarr, n = _u32(tokens)
-        sarr, _ = _i64(slot_mapping)
-        self._check(self._lib.kvc_load_paged(self._handle, ctypes.byref(view.c_view()),
-                                             tarr, n, sarr))
+    def load_paged(self, view: PagedView, tokens, slot_mapping, skip_pages: int = 0) -> None:
+        """Restore pages ``[skip_pages, matched_pages)`` into the paged tensors.
 
-    def submit_load_paged(self, view: PagedView, tokens, slot_mapping) -> int:
+        The key chain is still derived from token 0, and ``slot_mapping`` still
+        covers the whole prompt; only the tail is written back.
+        """
         self._alive()
         tarr, n = _u32(tokens)
         sarr, _ = _i64(slot_mapping)
-        handle = int(self._lib.kvc_submit_load_paged(self._handle, ctypes.byref(view.c_view()),
-                                                     tarr, n, sarr))
+        if skip_pages:
+            self._check(self._lib.kvc_load_paged_ex(self._handle, ctypes.byref(view.c_view()),
+                                                    tarr, n, sarr, skip_pages))
+        else:
+            self._check(self._lib.kvc_load_paged(self._handle, ctypes.byref(view.c_view()),
+                                                 tarr, n, sarr))
+
+    def submit_load_paged(self, view: PagedView, tokens, slot_mapping,
+                          skip_pages: int = 0) -> int:
+        self._alive()
+        tarr, n = _u32(tokens)
+        sarr, _ = _i64(slot_mapping)
+        if skip_pages:
+            fn, args = self._lib.kvc_submit_load_paged_ex, (tarr, n, sarr, skip_pages)
+        else:
+            fn, args = self._lib.kvc_submit_load_paged, (tarr, n, sarr)
+        handle = int(fn(self._handle, ctypes.byref(view.c_view()), *args))
         if handle < 0:
             raise KvflowError(KVC_ERR_INVALID, self._error())
         return handle

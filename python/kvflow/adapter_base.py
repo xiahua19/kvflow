@@ -26,6 +26,14 @@ def tensor_shape(t) -> tuple:
     return tuple(int(d) for d in t.shape)
 
 
+def tensor_strides(t) -> tuple:
+    """Strides in elements, or an empty tuple for a backend without strides."""
+    stride = getattr(t, "stride", None)
+    if callable(stride):
+        return tuple(int(d) for d in stride())
+    return tuple(int(d) for d in getattr(t, "strides", ()))
+
+
 def tensor_itemsize(t, default: int) -> int:
     for attr in ("element_size", "itemsize"):
         fn = getattr(t, attr, None)
@@ -79,15 +87,21 @@ class BaseAdapter:
         """Longest cached prefix; ``matched_tokens`` is what prefill can skip."""
         return self.engine.lookup(tokens)
 
-    def restore(self, tokens, block_ids: Sequence[int]) -> None:
-        """Copies the matched prefix into the blocks named by ``block_ids``."""
-        self.engine.load_paged(self.view, tokens,
-                               self.slot_mapping(block_ids, token_count(tokens)))
+    def restore(self, tokens, block_ids: Sequence[int], skip_pages: int = 0) -> None:
+        """Copies matched pages ``[skip_pages, ...)`` into ``block_ids``.
 
-    def submit_restore(self, tokens, block_ids: Sequence[int]) -> int:
+        ``skip_pages`` is the number of leading pages the serving engine
+        already has locally (its own prefix-cache hit); those blocks are never
+        written, so shared blocks are not mutated behind a copy-on-write.
+        """
+        self.engine.load_paged(self.view, tokens,
+                               self.slot_mapping(block_ids, token_count(tokens)), skip_pages)
+
+    def submit_restore(self, tokens, block_ids: Sequence[int], skip_pages: int = 0) -> int:
         """Same as ``restore`` but returns a handle to wait on later."""
         return self.engine.submit_load_paged(self.view, tokens,
-                                             self.slot_mapping(block_ids, token_count(tokens)))
+                                             self.slot_mapping(block_ids, token_count(tokens)),
+                                             skip_pages)
 
     def publish(self, tokens, block_ids: Sequence[int], skip_pages: int = 0) -> None:
         """Offers pages ``[skip_pages, total)`` to the cache after prefill."""

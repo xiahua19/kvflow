@@ -299,6 +299,40 @@ int kvc_store_paged(kvc_engine_t* e, const kvc_paged_view_t* view, const uint32_
   });
 }
 
+int kvc_load_paged_ex(kvc_engine_t* e, const kvc_paged_view_t* view, const uint32_t* tokens,
+                      size_t n_tokens, const int64_t* slot_mapping, uint32_t skip_pages) {
+  if (e == nullptr || view == nullptr) {
+    kvflow::SetLastError("null argument");
+    return KVC_ERR_INVALID;
+  }
+  return Guard([&] {
+    kvflow::PagedView v = ToView(e, view);
+    return StatusToCode(
+        e->flow->LoadPaged(v, std::span<const uint32_t>(tokens, n_tokens), slot_mapping,
+                           std::string_view(), skip_pages));
+  });
+}
+
+int64_t kvc_submit_load_paged_ex(kvc_engine_t* e, const kvc_paged_view_t* view,
+                                 const uint32_t* tokens, size_t n_tokens,
+                                 const int64_t* slot_mapping, uint32_t skip_pages) {
+  if (e == nullptr || view == nullptr) {
+    kvflow::SetLastError("null argument");
+    return KVC_ERR_INVALID;
+  }
+  try {
+    kvflow::PagedView v = ToView(e, view);
+    return e->flow->SubmitLoadPaged(v, std::span<const uint32_t>(tokens, n_tokens),
+                                    slot_mapping, std::string_view(), skip_pages);
+  } catch (const std::exception& ex) {
+    kvflow::SetLastError(ex.what());
+    return KVC_ERR_INVALID;
+  } catch (...) {
+    kvflow::SetLastError("unknown error");
+    return KVC_ERR_INVALID;
+  }
+}
+
 int64_t kvc_submit_load_paged(kvc_engine_t* e, const kvc_paged_view_t* view,
                               const uint32_t* tokens, size_t n_tokens,
                               const int64_t* slot_mapping) {

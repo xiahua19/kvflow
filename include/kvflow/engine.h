@@ -85,12 +85,17 @@ class KvFlow {
   // Match the longest cached prefix. Lock-free on the hot path.
   LookupResult Lookup(std::span<const uint32_t> tokens, std::string_view req);
 
-  // Restore every matched page into the blocks named by `slot_mapping`.
+  // Restore matched pages [skip_pages, matched_pages) into the blocks named by
+  // `slot_mapping`. The key chain is always derived from token 0, so skipping
+  // is what lets a caller with some tokens already computed locally load only
+  // the remaining prefix without rewriting its blocks.
   Status LoadPaged(const PagedView& view, std::span<const uint32_t> tokens,
-                   const int64_t* slot_mapping, std::string_view req);
+                   const int64_t* slot_mapping, std::string_view req,
+                   uint32_t skip_pages = 0);
   // Same, asynchronous. Returns a handle for Wait(), or a negative value.
   int64_t SubmitLoadPaged(const PagedView& view, std::span<const uint32_t> tokens,
-                          const int64_t* slot_mapping, std::string_view req);
+                          const int64_t* slot_mapping, std::string_view req,
+                          uint32_t skip_pages = 0);
   Status Wait(int64_t handle);
 
   // Publish pages [skip_pages, total_pages) from the blocks named by
@@ -160,7 +165,7 @@ class KvFlow {
   Status BuildTiers();
   void RecoverFromDisk();
   Status BeginLoad(const PagedView& view, std::span<const uint32_t> tokens,
-                   const int64_t* slot_mapping, std::string_view req,
+                   const int64_t* slot_mapping, std::string_view req, uint32_t skip_pages,
                    std::shared_ptr<LoadTask>* out);
   uint32_t EnabledMask() const { return enabled_mask_; }
   int FastestTier(uint32_t mask) const;

@@ -14,7 +14,7 @@ import unittest
 from _support import (CHUNK, Engine, FakeBuffer, KvflowError, TempDirCase, chain_tokens,
                       http_get, http_json, make_config, page_pattern, small_layout, tokens_for)
 
-from kvflow import Layout, PagedView
+from kvflow import Layout, PagedView, keys
 from kvflow._ffi import (KVC_ERR_INVALID, KVC_ERR_LAYOUT, KVC_ERR_MISS, KVC_ERR_STATE,
                          KVC_ERR_UNSUPPORTED)
 
@@ -596,6 +596,26 @@ class HttpTest(TempDirCase):
         finally:
             eng.stop_http()
         self.assertEqual(eng.http_port, 0)
+
+    def test_lookup_route_reports_the_matched_prefix(self):
+        """Lets a scheduler in another process query this engine's directory."""
+        eng, toks = self._busy_engine()
+        port = eng.start_http("127.0.0.1", 0)
+        self.addCleanup(eng.stop_http)
+        query = ",".join(str(t) for t in toks)
+        hit = http_json(port, "/api/lookup?tokens=" + query)
+        self.assertEqual(hit["schema"], 1)
+        self.assertEqual(hit["matched_pages"], 2)
+        self.assertEqual(hit["matched_tokens"], 2 * CHUNK)
+        self.assertEqual(hit["total_pages"], 2)
+        self.assertEqual(hit["tier_mask"] & 2, 2)  # host
+        ns_lo, ns_hi = keys.hash_namespace(eng.config.namespace)
+        self.assertEqual((hit["ns_lo"], hit["ns_hi"]), (ns_lo, ns_hi))
+        self.assertEqual(hit["chunk_tokens"], CHUNK)
+        self.assertEqual(hit["page_bytes"], eng.page_bytes)
+        miss = http_json(port, "/api/lookup?tokens=1,2,3")
+        self.assertEqual(miss["matched_pages"], 0)
+        self.assertEqual(miss["matched_tokens"], 0)
 
     def test_the_server_cannot_be_started_twice(self):
         eng = self.engine(small_layout())

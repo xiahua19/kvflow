@@ -10,7 +10,8 @@ from __future__ import annotations
 import types
 import unittest
 
-from _support import CHUNK, Engine, KvflowError, MockKvCache, TempDirCase, make_config, small_layout
+from _support import (CHUNK, Engine, FakeBuffer, KvflowError, MockKvCache, TempDirCase,
+                      make_config, small_layout)
 
 from kvflow import PagedView, SglangAdapter, VllmAdapter
 from kvflow.adapter_base import tensor_itemsize, tensor_ptr, tensor_shape
@@ -249,6 +250,107 @@ class SlotMappingTest(TempDirCase):
         self.assertEqual(block_ids_from_table(row, CHUNK, CHUNK), [7])
         self.assertEqual(block_ids_from_table(row, CHUNK + 1, CHUNK), [7, 8])
         self.assertEqual(block_ids_from_table(row, 0, CHUNK), [])
+
+
+class BlockCompactTest(TempDirCase):
+    """vLLM 0.33's LBHNC per-layer view: (blocks, heads, block_tokens, 2*dim)."""
+
+    BLOCKS = 8
+    HEADS = 2
+    DIM = 8
+    ITEMSIZE = 2
+
+    def _cache(self):
+        return [FakeBuffer((self.BLOCKS, self.HEADS, CHUNK, 2 * self.DIM), self.ITEMSIZE)
+                for _ in range(2)]
+
+    def _adapter(self, engine, cache, layout="auto"):
+        return VllmAdapter(engine, cache, num_blocks=self.BLOCKS, block_size=CHUNK,
+                           num_kv_heads=self.HEADS, head_size=self.DIM,
+                           dtype_bytes=self.ITEMSIZE, layout=layout)
+
+    def _fill(self, cache):
+        """Prefill-like bytes: a distinct value for every (layer, block)."""
+        bb = self.HEADS * CHUNK * 2 * self.DIM * self.ITEMSIZE
+        for li, layer in enumerate(cache):
+            for b in range(self.BLOCKS):
+                layer.write(b * bb, bytes(((li * 17 + b * 29 + i) & 0xFF for i in range(bb))))
+        return [bytes(layer.read(b * bb, bb)) for b in range(self.BLOCKS)]
+
+    def test_detect_layout_and_restore_byte_exact(self):
+        eng = self.engine(small_layout(kv_split=0), host_bytes=4 << 20)
+        cache = self._cache()
+        adapter = self._adapter(eng, cache)
+        self.assertEqual(adapter.plane_layout, "block-compact")
+        self.assertEqual(adapter.describe()["kv_split"], 0)
+        tokens = tokens_for(77, 4 * CHUNK)
+        self._fill(cache)
+        adapter.publish(tokens, list(range(4)))
+        for layer in cache:
+            layer.fill(0)
+        adapter.restore(tokens, [4, 5, 6, 7])
+        bb = self.HEADS * CHUNK * 2 * self.DIM * self.ITEMSIZE
+        for li, layer in enumerate(cache):
+            for b in range(4):
+                want = bytes(((li * 17 + b * 29 + i) & 0xFF for i in range(bb)))
+                self.assertEqual(layer.read((b + 4) * bb, bb), want)
+
+    def test_restore_skip_pages_leaves_the_local_prefix_untouched(self):
+        eng = self.engine(small_layout(kv_split=0), host_bytes=4 << 20)
+        cache = self._cache()
+        adapter = self._adapter(eng, cache)
+        tokens = tokens_for(91, 3 * CHUNK)
+        self._fill(cache)
+        adapter.publish(tokens, [0, 1, 2])
+        fresh = self._cache()
+        for layer in fresh:
+            layer.fill(0)
+        adapter2 = self._adapter(eng, fresh)
+        # Page 0 is supposedly already in vLLM's own prefix cache. Only the
+        # remaining two pages may be written into the destination blocks.
+        adapter2.restore(tokens, [3, 4, 5], skip_pages=1)
+        bb = self.HEADS * CHUNK * 2 * self.DIM * self.ITEMSIZE
+        for li, layer in enumerate(fresh):
+            self.assertEqual(layer.read(3 * bb, bb), bytes(bb))
+            for p, b in enumerate((4, 5), start=1):
+                want = bytes(((li * 17 + p * 29 + i) & 0xFF for i in range(bb)))
+                self.assertEqual(layer.read(b * bb, bb), want)
+        self.assertEqual(eng.metrics()["counters"]["load_pages"], 2)
+
+    def test_submit_restore_skip_pages(self):
+        eng = self.engine(small_layout(kv_split=0), host_bytes=4 << 20)
+        cache = self._cache()
+        adapter = self._adapter(eng, cache)
+        tokens = tokens_for(13, 2 * CHUNK)
+        self._fill(cache)
+        adapter.publish(tokens, [0, 1])
+        fresh = self._cache()
+        for layer in fresh:
+            layer.fill(0)
+        h = self._adapter(eng, fresh).submit_restore(tokens, [5, 6], skip_pages=1)
+        eng.wait(h)
+        bb = self.HEADS * CHUNK * 2 * self.DIM * self.ITEMSIZE
+        for li, layer in enumerate(fresh):
+            self.assertEqual(layer.read(5 * bb, bb), bytes(bb))
+            want = bytes(((li * 17 + 29 + i) & 0xFF for i in range(bb)))
+            self.assertEqual(layer.read(6 * bb, bb), want)
+
+    def test_padded_strides_are_rejected(self):
+        eng = self.engine(small_layout(kv_split=0))
+        cache = self._cache()
+        padded = types.SimpleNamespace(
+            shape=cache[0].shape, data_ptr=cache[0].data_ptr,
+            element_size=cache[0].element_size,
+            stride=lambda: (cache[0].shape[1] * cache[0].shape[2] * cache[0].shape[3] + 8,
+                            cache[0].shape[2] * cache[0].shape[3], cache[0].shape[3], 1))
+        with self.assertRaises(ValueError):
+            self._adapter(eng, [padded, cache[1]], layout="block-compact")
+
+    def test_wrong_shape_is_rejected(self):
+        eng = self.engine(small_layout(kv_split=0))
+        with self.assertRaises(ValueError):
+            self._adapter(eng, [FakeBuffer((self.BLOCKS, self.HEADS, CHUNK, self.DIM))],
+                          layout="block-compact")
 
 
 class TensorHelperTest(unittest.TestCase):
