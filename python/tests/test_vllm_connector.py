@@ -26,7 +26,7 @@ try:
 except ImportError:  # pragma: no cover - the plain kvflow test env has no torch
     torch = None
 
-from kvflow import Engine
+from kvflow import Engine, keys
 from kvflow.engine import KvflowError
 from kvflow.mock_engine import tokens_for
 
@@ -222,6 +222,35 @@ class ConnectorProtocolTest(TempDirCase):
         empty = self._request([])
         self.assertEqual(self.sched.get_num_new_matched_tokens(empty, 0), (0, False))
         self.assertEqual(self.sched.get_external_cache_hit_sources(mm, 0), {})
+
+    def test_default_namespace_encodes_model_revision_and_topology(self):
+        """LMCache-style cache identity: no cross-model/cross-sharding hits."""
+        def make(cfg=None):
+            if cfg is None:
+                cfg = VllmConfig(kv_transfer_config=KVTransferConfig(
+                    kv_connector="KvflowConnector", kv_role="kv_both",
+                    kv_connector_module_path="kvflow.vllm_connector"))
+            return cfg, connector_mod.KvflowConnector(
+                cfg, KVConnectorRole.SCHEDULER, self.kv_cache_config)
+
+        cfg, connector = make()
+        ns = connector._config.namespace
+        self.assertTrue(ns.startswith("kvflow-vllm:"))
+        self.assertIn("tp1-pp1-dcp1", ns)
+        self.assertIn("bs%d" % cfg.cache_config.block_size, ns)
+        self.assertEqual((connector._ns_lo, connector._ns_hi), keys.hash_namespace(ns))
+
+        cfg.model_config = types.SimpleNamespace(model="org/model-a",
+                                                 revision="deadbeef")
+        _, pinned = make(cfg)
+        self.assertIn("org/model-a", pinned._config.namespace)
+        self.assertIn("deadbeef", pinned._config.namespace)
+        self.assertNotEqual(pinned._config.namespace, ns)
+
+        cfg.parallel_config.tensor_parallel_size = 2
+        _, sharded = make(cfg)
+        self.assertIn("tp2-", sharded._config.namespace)
+        self.assertNotEqual(sharded._config.namespace, pinned._config.namespace)
 
     def test_chunk_tokens_must_match_the_vllm_block_size(self):
         self.vllm_config.kv_transfer_config.kv_connector_extra_config["kvflow_chunk_tokens"] = 2

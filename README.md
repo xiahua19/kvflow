@@ -82,7 +82,10 @@ llm = LLM(model="facebook/opt-125m", kv_transfer_config=KVTransferConfig(
 ```
 
 Any `kvflow_<Config field>` key (`host_bytes`, `ssd_dir`, `eviction_policy`,
-`simulate`, …) configures the C++ engine; `kvflow_http_port`,
+`simulate`, …) configures the C++ engine. `kvflow_namespace` defaults to a
+model identity (model path, resolved revision, TP/PP/DCP sizes, block size,
+KV dtype), like LMCache's `ObjectKeyIdentity`/revision tag, so different
+weights or sharding never share a key chain; `kvflow_http_port`,
 `kvflow_port_file`, `kvflow_lookup_timeout`, `kvflow_max_lookup_tokens` and
 `kvflow_disable_store` configure the connector itself. `chunk_tokens` must
 equal vLLM's `block_size` (the default does that), and the connector forces the
@@ -127,9 +130,9 @@ tests, skipped when torch/vLLM are absent).
   asymmetric K/V head sizes and `num_head_slots` packing are refused at
   registration. Multimodal inputs and LoRA requests are skipped because keys
   are token ids only.
-* **One engine per worker process.** TP/PP ranks each get their own directory
-  and keys are not namespaced by rank or TP size, so a shared SSD directory
-  between differently-sharded engines is unsafe. There is no cross-engine
+* **One engine per worker process.** TP/PP/DCP topology is now part of the
+  namespace, but ranks still need distinct `ssd_dir`/`port_file` values: the
+  engine is per process, not shared across ranks. There is no cross-engine
   (P/D, remote) cache service, unlike LMCache's MP server.
 * **No KV events, stats or `reset_cache()`** on the vLLM side, so external
   hits do not feed vLLM's prefix-cache event stream; hit accounting uses

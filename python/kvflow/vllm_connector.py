@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import urllib.request
 from dataclasses import dataclass, field, fields
@@ -174,12 +175,38 @@ class KvflowConnector(KVConnectorBase_V1):
     def _get(self, key: str, default: Any) -> Any:
         return self._extra.get("kvflow_" + key, default)
 
+    def _default_namespace(self) -> str:
+        """Cache identity, analogous to LMCache's ObjectKeyIdentity fields.
+
+        Same token ids under different weights, revisions, KV sharding or
+        block geometry mean different bytes, so they must not share a key
+        chain. The SSD tier also has a layout fingerprint, but host/remote
+        tiers and the lookup's identity check rely on this namespace alone.
+        An explicit ``kvflow_namespace`` still wins (for deliberate sharing).
+        """
+        mc = self._vllm_config.model_config
+        pc = self._vllm_config.parallel_config
+        cc = self._vllm_config.cache_config
+        model = getattr(mc, "model", None) or "unknown"
+        # Like LMCache's _revision_cache_token, only a resolved revision is
+        # stable enough to pin; an unpinned one must not rename the namespace
+        # when the branch moves.
+        revision = getattr(mc, "revision", None) or "unpinned"
+        parts = ["kvflow-vllm", str(model), str(revision),
+                 "tp%d-pp%d-dcp%d" % (getattr(pc, "tensor_parallel_size", 1),
+                                      getattr(pc, "pipeline_parallel_size", 1),
+                                      getattr(pc, "decode_context_parallel_size", 1)),
+                 "bs%d" % self._block_size, str(getattr(cc, "cache_dtype", "auto"))]
+        # namespace is echoed unescaped in /api/metrics JSON.
+        return re.sub(r"[^A-Za-z0-9._:+/@=-]", "_", ":".join(parts))
+
     def _make_config(self) -> KvflowConfig:
         kwargs = {
             name[len("kvflow_"):]: value
             for name, value in self._extra.items()
             if name.startswith("kvflow_") and name[len("kvflow_"):] in _CONFIG_FIELDS
         }
+        kwargs.setdefault("namespace", self._default_namespace())
         kwargs.setdefault("chunk_tokens", self._block_size)
         kwargs.setdefault("host_bytes", 64 << 20)
         return KvflowConfig(**kwargs)

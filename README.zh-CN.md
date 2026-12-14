@@ -82,7 +82,10 @@ llm = LLM(model="facebook/opt-125m", kv_transfer_config=KVTransferConfig(
 ```
 
 `kvflow_<Config 字段名>` 的键（`host_bytes`、`ssd_dir`、`eviction_policy`、
-`simulate` 等）直接配置 C++ engine；`kvflow_http_port`、`kvflow_port_file`、
+`simulate` 等）直接配置 C++ engine；`kvflow_namespace` 默认由模型身份
+（模型路径、解析后的 revision、TP/PP/DCP 规模、block size、KV dtype）生成，
+对标 LMCache 的 `ObjectKeyIdentity`/revision tag，避免不同权重或分片共用
+key 链；`kvflow_http_port`、`kvflow_port_file`、
 `kvflow_lookup_timeout`、`kvflow_max_lookup_tokens`、`kvflow_disable_store`
 配置 connector 自身。`chunk_tokens` 必须等于 vLLM 的 `block_size`（默认已对齐），
 connector 会要求 `LBHNC` 布局，使一个 page 恰好是每层的连续一个 block。
@@ -120,9 +123,9 @@ kvflow 报告 `store_pages=9`、`load_pages=6`、`matched_tokens=768`。`uni` �
   sliding window group、MLA、量化/带 padding 的 KV 布局、K/V head size 不等、
   `num_head_slots` 打包等都会在注册时被拒绝；多模态与 LoRA 请求直接跳过
   （key 只由 token id 推导）。
-* **每个 worker 进程一个 engine**：TP/PP 各 rank 目录独立，key 不带 rank/TP 信息，
-  不同分片配置共用 SSD 目录不安全；也没有类似 LMCache MP server 的跨实例
-  （P/D、远端）缓存服务。
+* **每个 worker 进程一个 engine**：TP/PP/DCP 拓扑已纳入 namespace，但各 rank
+  仍需独立的 `ssd_dir`/`port_file`（engine 是进程内对象）；也没有类似
+  LMCache MP server 的跨实例（P/D、远端）缓存服务。
 * **没有对接 vLLM 的 KV events、stats 与 `reset_cache()`**：外部命中用 lookup 的
   `tier_mask` 归类为 `HOST`/`DISK`。
 * **HTTP 查询有上限**：默认 `kvflow_max_lookup_tokens=4096`，以适配 dashboard
