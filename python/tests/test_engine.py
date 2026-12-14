@@ -617,6 +617,33 @@ class HttpTest(TempDirCase):
         self.assertEqual(miss["matched_pages"], 0)
         self.assertEqual(miss["matched_tokens"], 0)
 
+    def test_packed_uint32_lookup_matches_decimal_and_scales(self):
+        """LMCache-style packed tokens: same answer, bounded request size."""
+        import base64
+        import struct
+
+        eng, toks = self._busy_engine()
+        port = eng.start_http("127.0.0.1", 0)
+        self.addCleanup(eng.stop_http)
+        def packed(ids):
+            return base64.urlsafe_b64encode(
+                struct.pack(">%dI" % len(ids), *ids)).decode("ascii")
+
+        decimal = http_json(port, "/api/lookup?tokens=" + ",".join(str(t) for t in toks))
+        binary = http_json(port, "/api/lookup?tokens_b64=" + packed(toks))
+        self.assertEqual(binary, decimal)
+        self.assertEqual(binary["matched_pages"], 2)
+        # 8192 tokens = 32 KiB packed -> ~43 KiB URL, inside the 64 KiB cap.
+        long_ids = list(toks) + [7] * (8192 - len(toks))
+        long_hit = http_json(port, "/api/lookup?tokens_b64=" + packed(long_ids))
+        self.assertEqual(long_hit["matched_pages"], 2)
+        self.assertEqual(long_hit["total_pages"], 8192 // CHUNK)
+        # URL-safe alphabet still works with '-' and '_' present (0xFB.. ->
+        # '-___', 0xFF.. -> '____'); '+' would be turned into a space.
+        urlsafe_ids = [0xFBFFFFFF, 0xFFFFFFFF] + [1] * (CHUNK - 2)
+        status, _ = http_get(port, "/api/lookup?tokens_b64=" + packed(urlsafe_ids))
+        self.assertEqual(status, 200)
+
     def test_the_server_cannot_be_started_twice(self):
         eng = self.engine(small_layout())
         eng.start_http("127.0.0.1", 0)

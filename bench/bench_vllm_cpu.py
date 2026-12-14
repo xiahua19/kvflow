@@ -143,8 +143,12 @@ def _kvflow_json(path: str):
 def _lookup_latencies(tokens: list[int], n: int = 100):
     with open(PORT_FILE) as f:
         port = int(f.read().strip())
-    url = "http://127.0.0.1:%d/api/lookup?tokens=%s" % (
-        port, ",".join(str(t) for t in tokens))
+    import base64
+    import struct
+    ids = [int(t) & 0xFFFFFFFF for t in tokens]
+    url = "http://127.0.0.1:%d/api/lookup?tokens_b64=%s" % (
+        port, base64.urlsafe_b64encode(
+            struct.pack(">%dI" % len(ids), *ids)).decode("ascii"))
     times = []
     for _ in range(n):
         t0 = time.perf_counter()

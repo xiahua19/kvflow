@@ -112,6 +112,59 @@ std::vector<uint32_t> QueryTokens(const std::string& query, size_t max_tokens) {
   return out;
 }
 
+// "tokens_b64=" carries big-endian uint32 token ids as URL-safe base64 (the
+// same packed representation LMCache hashes). HttpServer::UrlDecode turns '+'
+// into a space, so the URL-safe alphabet ('-' and '_') is required.
+int Base64UrlDigit(char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '-') return 62;
+  if (c == '_') return 63;
+  return -1;
+}
+
+bool QueryPackedTokens(const std::string& query, size_t max_tokens,
+                       std::vector<uint32_t>* out) {
+  size_t pos = 0;
+  while (pos < query.size()) {
+    size_t amp = query.find('&', pos);
+    if (amp == std::string::npos) amp = query.size();
+    std::string pair = query.substr(pos, amp - pos);
+    size_t eq = pair.find('=');
+    if (eq != std::string::npos && pair.compare(0, eq, "tokens_b64") == 0) {
+      std::string s = pair.substr(eq + 1);
+      std::vector<uint8_t> bytes;
+      bytes.reserve(s.size() * 3 / 4);
+      uint32_t acc = 0;
+      int bits = 0;
+      for (char c : s) {
+        if (c == '=') break;
+        int d = Base64UrlDigit(c);
+        if (d < 0) continue;
+        acc = (acc << 6) | static_cast<uint32_t>(d);
+        bits += 6;
+        if (bits >= 8) {
+          bits -= 8;
+          bytes.push_back(static_cast<uint8_t>((acc >> bits) & 0xFF));
+        }
+      }
+      size_t n = std::min(bytes.size() / 4, max_tokens);
+      out->reserve(n);
+      for (size_t i = 0; i < n; ++i) {
+        const uint8_t* p = bytes.data() + i * 4;
+        out->push_back((static_cast<uint32_t>(p[0]) << 24) |
+                       (static_cast<uint32_t>(p[1]) << 16) |
+                       (static_cast<uint32_t>(p[2]) << 8) |
+                       static_cast<uint32_t>(p[3]));
+      }
+      return true;
+    }
+    pos = amp + 1;
+  }
+  return false;
+}
+
 std::string SanitizeForPath(const std::string& s) {
   std::string out;
   for (char c : s) {
@@ -1425,7 +1478,10 @@ Status KvFlow::StartHttp(const std::string& host, int port) {
     if (path == "/api/lookup") {
       // Lets a scheduler in another process ask the worker's engine for the
       // longest reusable prefix without owning a second, divergent directory.
-      std::vector<uint32_t> tokens = QueryTokens(query, 65536);
+      std::vector<uint32_t> tokens;
+      if (!QueryPackedTokens(query, 65536, &tokens)) {
+        tokens = QueryTokens(query, 65536);  // legacy comma-separated decimal
+      }
       LookupResult r = Lookup(tokens, "http");
       std::ostringstream o;
       // Identity lets a scheduler reject a stale port file that happens to

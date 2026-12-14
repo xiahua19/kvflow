@@ -128,9 +128,10 @@ kvflow 报告 `store_pages=9`、`load_pages=6`、`matched_tokens=768`。`uni` �
   LMCache MP server 的跨实例（P/D、远端）缓存服务。
 * **没有对接 vLLM 的 KV events、stats 与 `reset_cache()`**：外部命中用 lookup 的
   `tier_mask` 归类为 `HOST`/`DISK`。
-* **HTTP 查询有上限**：默认 `kvflow_max_lookup_tokens=4096`，以适配 dashboard
-  server 64 KiB 请求行限制；更长 prompt 只能命中更短的 prefix。仅 GET、IPv4
-  loopback、无鉴权。
+* **HTTP 查询有上限**：默认 `kvflow_max_lookup_tokens=8192`；token ids 打包为
+  大端 uint32 的 URL-safe base64（对标 LMCache `token_codec`），每 token 约
+  5.33 字节，可落在 dashboard server 64 KiB 请求行限制内；更长 prompt 只能
+  命中更短 prefix。仅 GET、IPv4 loopback、无鉴权。
 * **失败策略**：发布失败只是未来的 miss；恢复失败会通过
   `get_block_ids_with_load_errors` 上报，建议在 `KVTransferConfig` 里设置
   `"kv_load_failure_policy": "recompute"`，让 vLLM 重算而不是直接失败。

@@ -17,7 +17,7 @@ The engine can serve a dashboard from a background thread.
 | GET | `/api/trace` | `since=<seq>`, `limit=<n>` (default 200, max 5000) | trace object (§3) |
 | GET | `/api/tree` | `max_nodes=<n>` (default 512, max 5000) | prefix-tree object (§4) |
 | GET | `/api/snapshot` | – | `{"schema":1,"metrics":…,"trace":…,"tree":…}` |
-| GET | `/api/lookup` | `tokens=<comma-separated uint32>` (max 65536) | `{"schema":1,"matched_pages":…,"matched_tokens":…,"total_pages":…,"has_tail":…,"tier_mask":…,"ns_lo":…,"ns_hi":…,"chunk_tokens":…,"page_bytes":…}` |
+| GET | `/api/lookup` | `tokens_b64=<URL-safe base64 of big-endian uint32>` or legacy `tokens=<comma-separated uint32>` (max 65536 tokens) | `{"schema":1,"matched_pages":…,"matched_tokens":…,"total_pages":…,"has_tail":…,"tier_mask":…,"ns_lo":…,"ns_hi":…,"chunk_tokens":…,"page_bytes":…}` |
 
 Every response is `application/json; charset=utf-8` with
 `Access-Control-Allow-Origin: *` (so a page opened from `file://` can poll a

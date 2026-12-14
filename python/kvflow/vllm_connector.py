@@ -17,7 +17,7 @@ connector splits along the same line:
 * the **worker** owns the one kvflow engine and calls ``load_paged`` /
   ``store_paged`` through :class:`~kvflow.adapter_vllm.VllmAdapter`;
 * the **scheduler** asks that same engine for a prefix match via
-  ``GET /api/lookup?tokens=...`` on its loopback HTTP server. The port is
+  ``GET /api/lookup?tokens_b64=...`` on its loopback HTTP server. The port is
   published in a small file so the scheduler can find an ephemeral port.
 
 That keeps one directory, one set of tiers and one set of metrics for both
@@ -33,9 +33,11 @@ parallelism that shards KV heads across ranks hosting the same engine.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import struct
 import tempfile
 import urllib.request
 from dataclasses import dataclass, field, fields
@@ -151,9 +153,9 @@ class KvflowConnector(KVConnectorBase_V1):
             os.path.join(tempfile.gettempdir(),
                          "kvflow-vllm-%s.port" % self._kv_transfer_config.engine_id)))
         self._lookup_timeout = float(self._get("lookup_timeout", 0.5))
-        # The HTTP server caps a request line at 64 KiB; a longer prompt is
-        # still safe (fewer tokens looked up), just less of a hit.
-        self._max_lookup_tokens = int(self._get("max_lookup_tokens", 4096))
+        # Packed big-endian uint32 costs 5.33 URL bytes per token, so 8192
+        # tokens (~43 KiB) still fit the server's 64 KiB request-line cap.
+        self._max_lookup_tokens = int(self._get("max_lookup_tokens", 8192))
         self._disable_store = bool(self._get("disable_store", False))
         self._discovered_port: int | None = None
         self._ns_lo, self._ns_hi = keys.hash_namespace(self._config.namespace)
@@ -233,8 +235,12 @@ class KvflowConnector(KVConnectorBase_V1):
         port = self._port()
         if port is None:
             return _EMPTY_LOOKUP
-        url = "http://127.0.0.1:%d/api/lookup?tokens=%s" % (
-            port, ",".join(str(int(t)) for t in tokens[:self._max_lookup_tokens]))
+        # Same packed uint32 representation LMCache hashes: fixed-size and
+        # cheap to parse on the C++ side, unlike decimal ids.
+        ids = [int(t) & 0xFFFFFFFF for t in tokens[:self._max_lookup_tokens]]
+        packed = base64.urlsafe_b64encode(struct.pack(">%dI" % len(ids), *ids))
+        url = "http://127.0.0.1:%d/api/lookup?tokens_b64=%s" % (
+            port, packed.decode("ascii"))
         try:
             with urllib.request.urlopen(url, timeout=self._lookup_timeout) as resp:
                 d = json.load(resp)

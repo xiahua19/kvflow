@@ -137,9 +137,11 @@ tests, skipped when torch/vLLM are absent).
 * **No KV events, stats or `reset_cache()`** on the vLLM side, so external
   hits do not feed vLLM's prefix-cache event stream; hit accounting uses
   `HOST`/`DISK` from the lookup's `tier_mask`.
-* **HTTP lookup is capped** at `kvflow_max_lookup_tokens` (4096) tokens to stay
-  under the dashboard server's 64 KiB request-line limit; longer prompts get
-  shorter matches. GET-only, IPv4 loopback, no authentication.
+* **HTTP lookup is capped** at `kvflow_max_lookup_tokens` (8192) tokens:
+  packed big-endian uint32 ids in URL-safe base64 (like LMCache's
+  `token_codec`) cost ~5.33 bytes/token and stay under the dashboard server's
+  64 KiB request-line limit; longer prompts get shorter matches. GET-only,
+  IPv4 loopback, no authentication.
 * **Failure policy.** A dropped or refused store is just a future miss, but a
   failed restore marks blocks in `get_block_ids_with_load_errors`; set
   `"kv_load_failure_policy": "recompute"` in `KVTransferConfig` so vLLM
