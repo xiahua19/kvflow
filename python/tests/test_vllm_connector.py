@@ -223,6 +223,50 @@ class ConnectorProtocolTest(TempDirCase):
         self.assertEqual(self.sched.get_num_new_matched_tokens(empty, 0), (0, False))
         self.assertEqual(self.sched.get_external_cache_hit_sources(mm, 0), {})
 
+    def test_connector_stats_and_prom_metrics(self):
+        stats = connector_mod.KvflowConnectorStats()
+        self.assertTrue(stats.is_empty())
+        stats.record_lookup(1.5, 512)
+        self.assertEqual(stats.reduce()["Kvflow lookup count"], 1)
+        self.assertEqual(stats.reduce()["Kvflow external hit tokens"], 512)
+        stats.aggregate(connector_mod.KvflowConnectorStats(data={
+            "kvflow_lookup_duration_ms": [2.5],
+            "kvflow_external_hit_tokens": 128}))
+        self.assertEqual(stats.reduce()["Kvflow lookup avg latency (ms)"], 2.0)
+        clone = stats.clone_and_reset()
+        self.assertTrue(stats.is_empty())
+        built = connector_mod.KvflowConnector.build_kv_connector_stats(clone.to_dict())
+        self.assertIsInstance(built, connector_mod.KvflowConnectorStats)
+        self.assertEqual(built.reduce()["Kvflow lookup count"], 2)
+
+        from vllm.distributed.kv_transfer.kv_connector.v1.metrics import (
+            KVConnectorLogging,
+            KVConnectorProm,
+        )
+
+        prom_manager = KVConnectorProm(self.vllm_config, ["engine"], {0: ["test"]})
+        self.assertIsInstance(prom_manager.prom_metrics, connector_mod.KvflowPromMetrics)
+        prom_manager.observe(clone.to_dict())
+
+        logging = KVConnectorLogging(self.vllm_config.kv_transfer_config)
+        logging.observe(clone.to_dict())
+        logging.observe(clone.to_dict())
+        messages = []
+        logging.log(log_fn=lambda fmt, *args: messages.append(fmt % args))
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Kvflow external hit tokens", messages[0])
+
+        tokens = tokens_for(42, 3 * CHUNK)
+        self._prefill(tokens, [0, 1, 2])
+        req = self._request(tokens)
+        self.sched.on_new_request(req)
+        self.sched.get_num_new_matched_tokens(req, 0)
+        observed = self.sched.get_kv_connector_stats()
+        self.assertIsInstance(observed, connector_mod.KvflowConnectorStats)
+        self.assertEqual(observed.reduce()["Kvflow external hit tokens"], 3 * CHUNK)
+        self.assertIsNone(self.sched.get_kv_connector_stats())  # clone-and-reset
+        self.assertIsNone(self.worker.get_kv_connector_stats())  # worker has none
+
     def test_default_namespace_encodes_model_revision_and_topology(self):
         """LMCache-style cache identity: no cross-model/cross-sharding hits."""
         def make(cfg=None):

@@ -126,8 +126,10 @@ kvflow 报告 `store_pages=9`、`load_pages=6`、`matched_tokens=768`。`uni` �
 * **每个 worker 进程一个 engine**：TP/PP/DCP 拓扑已纳入 namespace，但各 rank
   仍需独立的 `ssd_dir`/`port_file`（engine 是进程内对象）；也没有类似
   LMCache MP server 的跨实例（P/D、远端）缓存服务。
-* **没有对接 vLLM 的 KV events、stats 与 `reset_cache()`**：外部命中用 lookup 的
-  `tier_mask` 归类为 `HOST`/`DISK`。
+* **KV events 与 `reset_cache()` 尚未对接**：外部命中不进入 vLLM 的 prefix
+  cache 事件流；但 lookup 延迟与外部命中 token 数已通过 `KVConnectorStats`
+  与两个 Prometheus 指标导出（对标 `LMCacheMPConnectorStats`），scheduler 侧
+  命中来源仍按 `tier_mask` 归类为 `HOST`/`DISK`。
 * **HTTP 查询有上限**：默认 `kvflow_max_lookup_tokens=8192`；token ids 打包为
   大端 uint32 的 URL-safe base64（对标 LMCache `token_codec`），每 token 约
   5.33 字节，可落在 dashboard server 64 KiB 请求行限制内；更长 prompt 只能

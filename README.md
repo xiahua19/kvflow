@@ -134,8 +134,10 @@ tests, skipped when torch/vLLM are absent).
   namespace, but ranks still need distinct `ssd_dir`/`port_file` values: the
   engine is per process, not shared across ranks. There is no cross-engine
   (P/D, remote) cache service, unlike LMCache's MP server.
-* **No KV events, stats or `reset_cache()`** on the vLLM side, so external
-  hits do not feed vLLM's prefix-cache event stream; hit accounting uses
+* **No KV events or `reset_cache()`** on the vLLM side, so external hits do
+  not feed vLLM's prefix-cache event stream. Lookup latency and external hit
+  tokens are exported through `KVConnectorStats` (and two Prometheus metrics,
+  patterned after `LMCacheMPConnectorStats`); scheduler hit accounting uses
   `HOST`/`DISK` from the lookup's `tier_mask`.
 * **HTTP lookup is capped** at `kvflow_max_lookup_tokens` (8192) tokens:
   packed big-endian uint32 ids in URL-safe base64 (like LMCache's

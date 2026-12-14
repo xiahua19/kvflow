@@ -39,6 +39,7 @@ import os
 import re
 import struct
 import tempfile
+import time
 import urllib.request
 from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any
@@ -48,6 +49,10 @@ from vllm.distributed.kv_transfer.kv_connector.v1.base import (
     KVConnectorBase_V1,
     KVConnectorMetadata,
     KVConnectorRole,
+)
+from vllm.distributed.kv_transfer.kv_connector.v1.metrics import (
+    KVConnectorPromMetrics,
+    KVConnectorStats,
 )
 from vllm.logger import init_logger
 from vllm.v1.core.sched.output import SchedulerOutput
@@ -104,6 +109,83 @@ class _StoreSpec:
     skip_pages: int = 0
 
 
+_LOOKUP_MS = "kvflow_lookup_duration_ms"
+_EXTERNAL_HIT_TOKENS = "kvflow_external_hit_tokens"
+
+
+@dataclass
+class KvflowConnectorStats(KVConnectorStats):
+    """Scheduler-side lookup telemetry, shaped like LMCacheMPConnectorStats.
+
+    ``data`` is a plain dict because vLLM ships it from worker to logger
+    process and rebuilds it with ``build_kv_connector_stats``.
+    """
+
+    def __post_init__(self) -> None:
+        self.data.setdefault(_LOOKUP_MS, [])
+        self.data.setdefault(_EXTERNAL_HIT_TOKENS, 0)
+
+    def record_lookup(self, duration_ms: float, matched_tokens: int) -> None:
+        self.data[_LOOKUP_MS].append(duration_ms)
+        self.data[_EXTERNAL_HIT_TOKENS] += int(matched_tokens)
+
+    def clone_and_reset(self) -> "KvflowConnectorStats":
+        snapshot = KvflowConnectorStats(data=dict(self.data))
+        self.reset()
+        return snapshot
+
+    def reset(self) -> None:
+        self.data = {_LOOKUP_MS: [], _EXTERNAL_HIT_TOKENS: 0}
+
+    def aggregate(self, other: "KVConnectorStats") -> "KVConnectorStats":
+        if not isinstance(other, KvflowConnectorStats):
+            raise TypeError("cannot aggregate %s" % type(other))
+        self.data[_LOOKUP_MS].extend(other.data[_LOOKUP_MS])
+        self.data[_EXTERNAL_HIT_TOKENS] += other.data[_EXTERNAL_HIT_TOKENS]
+        return self
+
+    def reduce(self) -> dict[str, int | float]:
+        durations = self.data[_LOOKUP_MS]
+        if not durations:
+            return {}
+        return {
+            "Kvflow lookup count": len(durations),
+            "Kvflow lookup avg latency (ms)": round(sum(durations) / len(durations), 3),
+            "Kvflow external hit tokens": self.data[_EXTERNAL_HIT_TOKENS],
+        }
+
+    def is_empty(self) -> bool:
+        return not self.data[_LOOKUP_MS]
+
+
+class KvflowPromMetrics(KVConnectorPromMetrics):
+    """Expose the same observations through vLLM's Prometheus registry."""
+
+    def __init__(self, vllm_config, metric_types, labelnames, per_engine_labelvalues):
+        super().__init__(vllm_config, metric_types, labelnames, per_engine_labelvalues)
+        histogram = self._histogram_cls(
+            name="vllm:kvflow_lookup_duration_ms",
+            documentation="kvflow external prefix lookup latency (ms).",
+            labelnames=labelnames,
+        )
+        counter = self._counter_cls(
+            name="vllm:kvflow_external_hit_tokens_total",
+            documentation="Prompt tokens served from kvflow's external tiers.",
+            labelnames=labelnames,
+        )
+        self._lookup_duration = {
+            i: histogram.labels(*v) for i, v in per_engine_labelvalues.items()}
+        self._hit_tokens = {
+            i: counter.labels(*v) for i, v in per_engine_labelvalues.items()}
+
+    def observe(self, transfer_stats_data: dict[str, Any], engine_idx: int = 0) -> None:
+        for duration in transfer_stats_data.get(_LOOKUP_MS, []):
+            self._lookup_duration[engine_idx].observe(duration)
+        hits = transfer_stats_data.get(_EXTERNAL_HIT_TOKENS, 0)
+        if hits:
+            self._hit_tokens[engine_idx].inc(hits)
+
+
 @dataclass
 class KvflowConnectorMetadata(KVConnectorMetadata):
     loads: list[_LoadSpec] = field(default_factory=list)
@@ -128,6 +210,18 @@ class KvflowConnector(KVConnectorBase_V1):
     @property
     def requires_kv_delivery(self) -> bool:
         return False
+
+    @classmethod
+    def build_kv_connector_stats(
+        cls, data: dict[str, Any] | None = None
+    ) -> KVConnectorStats | None:
+        return KvflowConnectorStats(data=data or {})
+
+    @classmethod
+    def build_prom_metrics(cls, vllm_config, metric_types, labelnames,
+                           per_engine_labelvalues):
+        return KvflowPromMetrics(vllm_config, metric_types, labelnames,
+                                 per_engine_labelvalues)
 
     def __init__(
         self,
@@ -167,6 +261,7 @@ class KvflowConnector(KVConnectorBase_V1):
         self._skip_pages: dict[str, int] = {}
         self._hit_tiers: dict[str, list[str]] = {}
         self._hit_pages: dict[str, int] = {}
+        self._stats = KvflowConnectorStats()
 
         # Worker-side state.
         self._adapter: VllmAdapter | None = None
@@ -232,9 +327,25 @@ class KvflowConnector(KVConnectorBase_V1):
         return self._discovered_port
 
     def _lookup(self, tokens: list[int]) -> LookupResult:
+        started = time.perf_counter()
+        result = _EMPTY_LOOKUP
+        try:
+            result = self._lookup_http(tokens) or result
+            return result
+        except Exception as e:
+            # A worker that has not started its server yet, or a transient
+            # HTTP failure, is a cache miss: vLLM just prefill as usual.
+            logger.debug("kvflow lookup unavailable: %s", e)
+            return result
+        finally:
+            self._stats.record_lookup((time.perf_counter() - started) * 1000,
+                                      result.matched_tokens)
+
+    def _lookup_http(self, tokens: list[int]) -> LookupResult | None:
+        """Returns None when the endpoint is unavailable or not ours."""
         port = self._port()
         if port is None:
-            return _EMPTY_LOOKUP
+            return None
         # Same packed uint32 representation LMCache hashes: fixed-size and
         # cheap to parse on the C++ side, unlike decimal ids.
         ids = [int(t) & 0xFFFFFFFF for t in tokens[:self._max_lookup_tokens]]
@@ -356,6 +467,13 @@ class KvflowConnector(KVConnectorBase_V1):
             self._hit_tiers.pop(rid, None)
             self._hit_pages.pop(rid, None)
         return meta
+
+    def get_kv_connector_stats(self) -> KVConnectorStats | None:
+        # The scheduler is where lookups happen; workers have no observations.
+        if self.role != KVConnectorRole.SCHEDULER:
+            return None
+        snapshot = self._stats.clone_and_reset()
+        return None if snapshot.is_empty() else snapshot
 
     def request_finished(
         self, request: "Request", block_ids: list[int]
