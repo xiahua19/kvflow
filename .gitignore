@@ -3,6 +3,11 @@ build*/
 *.o
 *.a
 *.so
+.cache/
+.ccls-cache/
+
+# Generated clangd compilation database.
+compile_commands.json
 
 # Python / tooling caches.
 __pycache__/
